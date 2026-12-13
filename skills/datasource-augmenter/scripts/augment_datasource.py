@@ -562,7 +562,12 @@ def rollback(spec_path: str, out_dir: str) -> None:
         published = publish_tdsx(server, item, str(orig),
                                  TSC.Server.PublishMode.Overwrite, creds)
         got = server.datasources.get_by_id(published.id).description or None
-        result = {"phase": "rollback", "preflight": preflight,
+        # 巻き戻す前の PDS が資格情報を埋めていて、embed し直せなかった（oauth_username が
+        # 無い・不一致）なら、巻き戻した PDS は資格情報を失っている。止めはしないが、
+        # 黙って成功にはしない。
+        embedded_before = bool((preflight.get("connections") or {}).get("embed_password"))
+        result = {"phase": "rollback",
+                  "credentials_dropped": embedded_before and "reembed" not in preflight,
                   "published_luid": published.id,
                   "luid_preserved": published.id == spec["source_luid"],
                   "grain_source": desc_source,
@@ -576,7 +581,9 @@ def rollback(spec_path: str, out_dir: str) -> None:
         if creds:
             result["embed_check"] = verify_embed(server, published.id)
         print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
-        if not result["luid_preserved"] or result["grain_restored"] is False:
+        embed_lost = "embed_check" in result and not result["embed_check"]["embed_password_all"]
+        if (not result["luid_preserved"] or result["grain_restored"] is False
+                or result["credentials_dropped"] or embed_lost):
             raise SystemExit(2)
 
 

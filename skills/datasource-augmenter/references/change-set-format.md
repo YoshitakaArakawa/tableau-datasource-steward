@@ -45,11 +45,11 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 
 成立条件（いずれか欠けると認証エラーになるため preflight / `embed_check` で検証する）:
 
-- `oauth_username` = 対象接続の userName（REST connections の `userName`）。preflight は不一致を Overwrite と `--rollback` では block し、CreateNew では warning にする
+- `oauth_username` = 対象接続の userName（REST connections の `userName`）。preflight は不一致を Overwrite では block し、CreateNew と `--rollback` では warning にする
 - その username の Saved Credential が **publish 実行ユーザー本人**の Account Settings に登録済み（初回のみ UI 登録。REST からは登録できない）
 - OAuth コネクタ以外（生パスワード embed の DB 接続）には使わない。この経路は Saved Credential 参照専用
 
-指定時は publish 後に REST 直読で `embed_check`（`embed_password_all`）を検証し、`verified` の合否に含める。`--rollback` の再 publish にも同じ spec が使われ、embed は同様に保持される。
+指定時は publish 後に REST 直読で `embed_check`（`embed_password_all`）を検証し、`verified` の合否に含める。`--rollback` の再 publish にも同じ spec が使われ、embed し直す。巻き戻す前の PDS が資格情報を埋めていて embed し直せなかったとき（`oauth_username` が無い・不一致）は、巻き戻しは行うが `credentials_dropped: true` と exit code 2 を返す。`embed_check` が不合格のときも exit code 2。
 
 ## `descriptions[]`
 
@@ -81,10 +81,10 @@ republish は connection オブジェクトを作り直すため、embed 済み�
   - preflight / ゲートで中止した場合は `aborted`（`preflight` / `diff_gate`）に理由が入り exit code 2
   - `roundtrip_checks`（desc・calc の survive。publish 前の編集結果と再 DL した `.tds` の両方に同じ判定をかける）/ `calc_registered_graphql`（GraphQL での calc 登録確認）
     - `desc:<field_caption>`: 対象列（`caption='X'`、無ければ caption の無い `name='[X]'`）の直下の `<desc>` が期待文を含むか。別の列に同じ文があっても合格にしない
-    - `calc:<caption>`: caption が一致する `<column>` が `<calculation>` 子を持ち、formula が期待式と一致するか（空白・改行の差は無視）
+    - `calc:<caption>`: caption が一致する `<column>` が `<calculation>` 子を持ち、formula が期待式と一致するか（改行コードの差だけを無視する。空白や改行の有無が違えば不合格）
   - `coverage`（物理列の desc カバレッジ：`regular_columns` / `described` / `undescribed` / `undescribed_columns` / `pseudo_table_fields_excluded`。論理テーブル由来の擬似列は分母から除外済み）
   - `datasource_description_check`（grain の再 query 一致）/ `embed_check`（OAuth 再 embed 指定時のみ。`embed_password_all` が false なら `verified` も false）/ `verified`
-- `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。再 publish の前に preflight をかけるが、巻き戻しは壊れた状態からの出口なので止めない。block に当たる条件（上流 flow の実行中、資格情報の不足など）は `preflight.warnings` に出して続行する。grain は `rollback.json` の編集前の値に戻す。元が未設定なら description を渡さずに publish し、消えたかどうかを読み直して `grain_restored` に出す。出力は `preflight` / `luid_preserved` / `grain_source` / `grain_restored`。`luid_preserved` か `grain_restored` が false なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
+- `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。再 publish の前に preflight をかけるが、巻き戻しは壊れた状態からの出口なので止めない。block に当たる条件（上流 flow の実行中、資格情報の不足など）は `preflight.warnings` に出して続行する。grain は `rollback.json` の編集前の値に戻す。元が未設定なら description を渡さずに publish し、消えたかどうかを読み直して `grain_restored` に出す。出力は `preflight` / `credentials_dropped` / `luid_preserved` / `grain_source` / `grain_restored`。`luid_preserved` か `grain_restored` が false、または `credentials_dropped` が true なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
 
 ## hoist 由来 calc の注意
 
