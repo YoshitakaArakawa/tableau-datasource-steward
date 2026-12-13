@@ -107,7 +107,10 @@ augmenter の `field_properties[]` が書けるのは「既定集計を `Avg` �
 - 1 finding につき1要素。形は `field_properties[]` の要素と同じ：
   - `field_caption`：列名
   - `aggregation` か `role`：上の対象の値。どちらか一方
-  - `expected_current`：inspector の `columns[]` の値をそのまま写す。`role` は小文字にする（inspector は `MEASURE` と出し、augmenter は `measure` を要求する）。`aggregation` は値を変えずに入れる
+  - `expected_current`：inspector の `columns[]` の値を写す
+    - `role` は小文字にする（inspector は `MEASURE` と出し、augmenter は `measure` を要求する）
+    - `aggregation` は、値が `Sum` か `Avg` のときだけ値を変えずに入れる。Metadata API と .tds で綴りが一致すると確かめたのはこの2つだけで、ほかの値は綴りの違いで augmenter の照合に落ちうる
+    - `aggregation` が `Sum` / `Avg` 以外の列は、`Avg` の候補にしない（augmenter は既定集計を書くとき `expected_current.aggregation` を必須にする）。dimension にする候補では `aggregation` を省く（任意）
   - `signal`：元の finding の `signal`
 - 候補は `field_properties[]` に入れない。入れると、説明のための spec が承認なしの書き込みを含む spec になる。ユーザーが列を選び、PDS ごとに承認したものだけを、説明とは別の spec の `field_properties[]` に移す（`calcs[]` と同じ spec には入れない）
 - 承認を求めるとき、目印は名前の規則によるので誤検出を含むことを添える（率に見えて金額の列を `Avg` にすると答えを誤らせる）

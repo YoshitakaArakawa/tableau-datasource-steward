@@ -118,7 +118,13 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 2. 対象列・現在値・変更後の値・根拠の目印・下流の件数を示して承認を得る
 3. `--approve-field-properties <approval.required_hash>` を付けて実行する
 
-ハッシュは `source_luid` と `field_properties` の各要素の `field_caption` / `aggregation` / `role` / `expected_current` から作る（sha256。列の順と `signal` は含めない）。承認の後に spec が変わると一致せず、publish の前に `approval.status: "mismatch"` で止まる。止まる条件はモードによらない。`field_properties` の無い spec にフラグを渡したときも、取り違えとして止まる（`no_field_properties`）。
+ハッシュ（sha256）は、spec が書き込む内容のすべてから作る。報告用の注記（`signal`・provenance・`audits[]` など）と列の順は含めない。含めるキーは次のとおり。
+
+- `source_luid` / `mode` / `target` / `datasource.description` / `connection_credentials.oauth_username`
+- `descriptions[]`（`field_caption` / `text`）
+- `field_properties[]`（各要素の `field_caption` / `aggregation` / `role` / `expected_current`）
+
+承認の後に、`field_properties` に限らず説明や grain が変わっても一致せず、publish の前に `approval.status: "mismatch"` で止まる。止まる条件はモードによらない。`field_properties` の無い spec にフラグを渡したときも、取り違えとして止まる（`no_field_properties`）。
 
 CreateNew はフラグ無しで draft を作る。どちらのモードも XML diff ゲートを通す。
 

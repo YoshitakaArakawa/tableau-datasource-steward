@@ -16,6 +16,11 @@ is destructive and must be requested explicitly.
 
 usage:
     python augment_datasource.py --spec spec.json --out-dir <dir>
+    # field_properties を含む Overwrite。フラグなしの実行が止まって result.json の
+    # approval.required_hash に出すハッシュを、承認を得た後に渡す
+    python augment_datasource.py --spec spec.json --out-dir <dir> --approve-field-properties <sha256>
+    # out-dir の original.tdsx で元 PDS を巻き戻す
+    python augment_datasource.py --spec spec.json --out-dir <dir> --rollback
 
 Auth: OAuth or PAT (scripts/tableau_auth.py, signed_in_server()). Spec format:
     references/change-set-format.md
@@ -296,14 +301,16 @@ def validate_field_properties(spec: dict) -> list[dict]:
     return props
 
 
-def field_properties_approval_hash(source_luid: str, props: list[dict]) -> str:
-    """承認の対象（source_luid と field_properties）の sha256。
+def field_properties_approval_hash(spec: dict, props: list[dict]) -> str:
+    """承認の対象（この spec が書き込む内容のすべて）の sha256。
 
     承認した後に spec が変わったら、別の変更として承認し直させるために使う。
-    書き込みの意味を決めるキー（field_caption / aggregation / role / expected_current）
-    だけを入れる。報告用の signal は入れない。列の順は問わない（表示名で並べる）。
+    書き込みを決めるキーだけを入れる: source_luid / mode / target / datasource.description /
+    connection_credentials.oauth_username / descriptions / calcs / field_properties
+    （field_caption / aggregation / role / expected_current）。報告用の注記（signal・
+    provenance・audits など）は入れない。列の順は問わない（表示名で並べる）。
     """
-    norm = sorted(
+    fp = sorted(
         ({"field_caption": p.get("field_caption"),
           "aggregation": p.get("aggregation"),
           "role": p.get("role"),
@@ -311,21 +318,38 @@ def field_properties_approval_hash(source_luid: str, props: list[dict]) -> str:
                                "aggregation": (p.get("expected_current") or {}).get("aggregation")}}
          for p in props),
         key=lambda p: p["field_caption"])
-    payload = json.dumps({"source_luid": source_luid, "field_properties": norm},
-                         ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    descs = sorted(({"field_caption": d.get("field_caption"), "text": d.get("text")}
+                    for d in spec.get("descriptions") or []),
+                   key=lambda d: (str(d["field_caption"]), str(d["text"])))
+    calcs = sorted(({k: c.get(k) for k in ("caption", "formula", "datatype", "role", "type",
+                                           "description")}
+                    for c in spec.get("calcs") or []),
+                   key=lambda c: str(c["caption"]))
+    target = spec.get("target") or {}
+    payload = json.dumps({
+        "source_luid": spec.get("source_luid"),
+        "mode": spec.get("mode", "CreateNew"),
+        "target": {"new_name": target.get("new_name"), "project_id": target.get("project_id")},
+        "datasource_description": (spec.get("datasource") or {}).get("description"),
+        "oauth_username": (spec.get("connection_credentials") or {}).get("oauth_username"),
+        "descriptions": descs,
+        "calcs": calcs,
+        "field_properties": fp,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def check_field_properties_approval(source_luid: str, props: list[dict], mode: str,
+def check_field_properties_approval(spec: dict, props: list[dict], mode: str,
                                     given: str | None) -> dict | None:
     """承認のハッシュを照合する。止めるべきなら理由を返す（通すなら None）。
 
     - Overwrite で field_properties を含むのに承認が無い → missing
     - 承認のハッシュが spec と一致しない → mismatch（モードによらない。承認した後に
-      spec が変わった、または別の spec の承認を渡した）
+      spec のどこか（field_properties に限らない）が変わった、または別の spec の
+      承認を渡した）
     - field_properties が無いのに承認を渡した → no_field_properties（取り違え）
     """
-    required = field_properties_approval_hash(source_luid, props) if props else None
+    required = field_properties_approval_hash(spec, props) if props else None
     if given is not None:
         if not props:
             return {"status": "no_field_properties", "given": given, "required_hash": None}
@@ -1096,7 +1120,7 @@ def main():
     # 書き換える Overwrite は、承認した内容のハッシュが無ければ止める（バッチは
     # このフラグを渡さないので、自走で書き込まれない）。ハッシュが spec と違えば、
     # 承認の後に spec が変わったので、モードによらず止める。
-    approval = check_field_properties_approval(source_luid, props, mode,
+    approval = check_field_properties_approval(spec, props, mode,
                                                args.approve_field_properties)
     if approval is not None:
         msg = {
@@ -1104,17 +1128,18 @@ def main():
                        "下流の件数を示して承認を得てから、--approve-field-properties "
                        "<approval.required_hash> を付ける",
             "mismatch": "--approve-field-properties のハッシュが spec と一致しない。承認の後に "
-                        "spec（source_luid / field_properties）が変わった。変更内容を示し直して"
-                        "承認を得る",
+                        "spec の書き込む内容（field_properties・説明・grain・対象など）が変わった。"
+                        "変更内容を示し直して承認を得る",
             "no_field_properties": "spec に field_properties が無いのに "
                                    "--approve-field-properties が渡された。spec の取り違えを確かめる",
         }[approval["status"]]
         result = {"mode": mode, "verified": False, "aborted": "field_properties_approval",
                   "approval": approval, "field_properties": props or None, "error": msg}
         if props:
-            # 承認を求めるときに示す下流の件数。読めなくても止める理由は変わらない
+            # 承認を求めるときに示す下流の件数。読めなくても止める理由は変わらない。
+            # 止めるだけの実行なので、ブラウザのサインインは待たない（キャッシュが無ければ _note）
             try:
-                with signed_in_server() as server:
+                with signed_in_server(interactive=False) as server:
                     result["downstream"] = downstream_usage(
                         server, source_luid, [p["field_caption"] for p in props])
             except (Exception, SystemExit) as e:  # noqa: BLE001  報告用。サインインの失敗も _note
