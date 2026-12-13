@@ -58,6 +58,7 @@ import requests  # noqa: E402
 import tableauserverclient as TSC  # noqa: E402
 from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
 from metadata_api import graphql  # noqa: E402
+from rest_api import rest_get_all  # noqa: E402
 
 # Tableau Desktop の慣例に合わせた calc の opaque id プレフィックス
 CALC_NAME_PREFIX = "[Calculation_steward_"
@@ -332,7 +333,8 @@ def preflight_desc_only(server, source_luid: str, oauth_username: str | None = N
         pf["upstream_flows"] = [{"luid": f["luid"], "name": f["name"]} for f in flows]
         flow_luids = {f["luid"] for f in flows}
         if flow_luids:
-            runs = (_rest_get(server, "flows/runs").get("flowRuns", {}) or {}).get("flowRuns", [])
+            # flow run の一覧はページングされる。全ページ読まないと実行中の run を見落とす。
+            runs = rest_get_all(server, "flows/runs", "flowRuns", "flowRuns")
             active = [r for r in runs
                       if r.get("flowId") in flow_luids
                       and r.get("status") in ("InProgress", "Pending", "Queued")]

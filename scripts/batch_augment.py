@@ -39,9 +39,9 @@ if hasattr(sys.stdout, "reconfigure"):
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
-import requests  # noqa: E402
 from tableau_auth import signed_in_server  # noqa: E402
-from metadata_api import graphql  # noqa: E402
+from metadata_api import graphql_paged  # noqa: E402
+from rest_api import rest_get_all  # noqa: E402
 
 AUGMENT = PLUGIN_ROOT / "skills/datasource-augmenter/scripts/augment_datasource.py"
 READ_SCHEMA = PLUGIN_ROOT / "skills/datasource-inspector/scripts/read_schema.py"
@@ -54,17 +54,20 @@ WARN_TOTAL_SIZE_MB = 200
 
 # --- estimate ------------------------------------------------------------------
 ESTIMATE_QUERY = """
-query {
-  publishedDatasources {
-    name luid projectName description
-    upstreamTables { name }
-    fields {
-      __typename name description
-      ... on ColumnField {
-        dataType
-        upstreamColumns { table { __typename name ... on DatabaseTable { luid } } }
+query ($first: Int!, $after: String) {
+  publishedDatasourcesConnection(first: $first, after: $after) {
+    nodes {
+      name luid projectName description
+      upstreamTables { name }
+      fields {
+        __typename name description
+        ... on ColumnField {
+          dataType
+          upstreamColumns { table { __typename name ... on DatabaseTable { luid } } }
+        }
       }
     }
+    pageInfo { hasNextPage endCursor }
   }
 }
 """
@@ -72,19 +75,14 @@ query {
 
 def cmd_estimate(server, projects: set[str], names: set[str], luids: set[str],
                  out_path: Path) -> None:
-    rest = requests.get(
-        f"{server.server_address}/api/{server.version}/sites/{server.site_id}/datasources",
-        headers={"X-Tableau-Auth": server.auth_token, "Accept": "application/json"},
-        params={"pageSize": 1000}, timeout=60).json()
-    rest_by_luid = {d["id"]: d for d in rest["datasources"]["datasource"]}
-    rest_tables = requests.get(
-        f"{server.server_address}/api/{server.version}/sites/{server.site_id}/tables",
-        headers={"X-Tableau-Auth": server.auth_token, "Accept": "application/json"},
-        params={"pageSize": 1000}, timeout=60).json()
-    addressable = {t["id"] for t in (rest_tables.get("tables", {}) or {}).get("table", [])}
+    # 一覧は全ページ読む。1 ページで打ち切ると、件数の多いサイトで対象 PDS や
+    # addressable なテーブルが黙って欠け、見積もりが過小になる。
+    rest_by_luid = {d["id"]: d for d in
+                    rest_get_all(server, "datasources", "datasources", "datasource")}
+    addressable = {t["id"] for t in rest_get_all(server, "tables", "tables", "table")}
 
     rows = []
-    for ds in graphql(server, ESTIMATE_QUERY)["publishedDatasources"]:
+    for ds in graphql_paged(server, ESTIMATE_QUERY, "publishedDatasourcesConnection"):
         if projects and ds["projectName"] not in projects:
             continue
         if names and ds["name"] not in names:

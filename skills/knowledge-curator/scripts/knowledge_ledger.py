@@ -172,8 +172,8 @@ def _repo_modules():
     else:
         raise RuntimeError("plugin-root scripts/ (with tableau_auth.py) not found")
     from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
-    from metadata_api import graphql  # noqa: E402
-    return signed_in_server, graphql
+    from metadata_api import graphql, graphql_paged  # noqa: E402
+    return signed_in_server, graphql, graphql_paged
 
 
 LIST_Q = ("query($first:Int!,$after:String){publishedDatasourcesConnection("
@@ -183,17 +183,13 @@ FIELDS_Q = ("query($l:String!){publishedDatasources(filter:{luid:$l}){"
             "fields{name description __typename}}}")
 
 
-def fetch_catalog(server, graphql) -> dict:
+def fetch_catalog(server, graphql_paged) -> dict:
     """サイトの全 PDS 名を読む。フィールドは参照された PDS だけ後で読む（fields=None は未取得）。"""
-    out, after = [], None
-    while True:
-        conn = graphql(server, LIST_Q, {"first": PAGE_SIZE, "after": after})[
-            "publishedDatasourcesConnection"]
-        out.extend({"name": n["name"], "luid": n["luid"], "project": n.get("projectName"),
-                    "fields": None} for n in conn["nodes"])
-        if not conn["pageInfo"]["hasNextPage"]:
-            return {"datasources": out, "fetched_at": now_utc()}
-        after = conn["pageInfo"]["endCursor"]
+    nodes = graphql_paged(server, LIST_Q, "publishedDatasourcesConnection",
+                          page_size=PAGE_SIZE)
+    out = [{"name": n["name"], "luid": n["luid"], "project": n.get("projectName"),
+            "fields": None} for n in nodes]
+    return {"datasources": out, "fetched_at": now_utc()}
 
 
 ALL_FIELDS_Q = ("query($first:Int!,$after:String){publishedDatasourcesConnection("
@@ -208,22 +204,16 @@ def _field_rows(fields: list[dict]) -> list[dict]:
              "type": f["__typename"]} for f in fields]
 
 
-def make_fetcher(server, graphql):
+def make_fetcher(server, graphql, graphql_paged):
     def fetcher(luid: str) -> list[dict]:
         res = graphql(server, FIELDS_Q, {"l": luid})["publishedDatasources"]
         return _field_rows(res[0]["fields"] if res else [])
 
     def fetch_all() -> dict[str, list[dict]]:
         """全 PDS のフィールドを一括で読む（luid → fields）。未修飾の名前をサイト全体で探すときだけ使う。"""
-        out, after = {}, None
-        while True:
-            conn = graphql(server, ALL_FIELDS_Q, {"first": ALL_FIELDS_PAGE_SIZE, "after": after})[
-                "publishedDatasourcesConnection"]
-            for n in conn["nodes"]:
-                out[n["luid"]] = _field_rows(n["fields"])
-            if not conn["pageInfo"]["hasNextPage"]:
-                return out
-            after = conn["pageInfo"]["endCursor"]
+        nodes = graphql_paged(server, ALL_FIELDS_Q, "publishedDatasourcesConnection",
+                              page_size=ALL_FIELDS_PAGE_SIZE)
+        return {n["luid"]: _field_rows(n["fields"]) for n in nodes}
 
     fetcher.fetch_all = fetch_all
     return fetcher
@@ -436,9 +426,10 @@ def cmd_check(args) -> None:
         catalog = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
         run_check(args, catalog, None)
         return
-    signed_in_server, graphql = _repo_modules()
+    signed_in_server, graphql, graphql_paged = _repo_modules()
     with signed_in_server() as server:
-        run_check(args, fetch_catalog(server, graphql), make_fetcher(server, graphql))
+        run_check(args, fetch_catalog(server, graphql_paged),
+                  make_fetcher(server, graphql, graphql_paged))
 
 
 def now_utc() -> str:
