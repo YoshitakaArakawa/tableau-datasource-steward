@@ -58,6 +58,7 @@ sys.path.insert(0, str(_find_repo_scripts()))
 import requests  # noqa: E402
 from tableau_auth import signed_in_server  # noqa: E402
 from metadata_api import graphql  # noqa: E402
+from rest_api import rest_get_all  # noqa: E402
 
 
 def _rest(server, method: str, path: str, **kw):
@@ -70,10 +71,8 @@ def _rest(server, method: str, path: str, **kw):
 
 def _read_column(server, table_luid: str, column_luid: str) -> dict | None:
     """REST 直読で列の現在値を返す（Catalog インデックス遅延の影響を受けない）。"""
-    r = _rest(server, "GET", f"tables/{table_luid}/columns", params={"pageSize": 1000})
-    if r.status_code != 200:
-        raise RuntimeError(f"read columns HTTP {r.status_code}: {r.text[:200]}")
-    for c in (r.json().get("columns", {}) or {}).get("column", []):
+    # 全ページ読む。1000 列を超えるテーブルで対象列を not_found と誤判定しないため。
+    for c in rest_get_all(server, f"tables/{table_luid}/columns", "columns", "column"):
         if c["id"] == column_luid:
             return c
     return None
@@ -112,9 +111,8 @@ def cmd_resolve(server, pds_luid: str, out_path: Path) -> None:
         raise SystemExit(f"PDS not found in Metadata API: {pds_luid}")
     ds = pubs[0]
 
-    rest_tables = (_rest(server, "GET", "tables", params={"pageSize": 1000})
-                   .json().get("tables", {}) or {}).get("table", [])
-    addressable = {t["id"] for t in rest_tables}
+    # 全ページ読む。1 ページで打ち切ると addressable なテーブルを REST 非対応と誤判定する。
+    addressable = {t["id"] for t in rest_get_all(server, "tables", "tables", "table")}
 
     candidates, ineligible = [], []
     for f in ds["fields"]:

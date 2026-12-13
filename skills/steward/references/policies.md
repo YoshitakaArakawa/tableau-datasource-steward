@@ -31,7 +31,7 @@ note: 承認ゲートの要点は SKILL.md の「最優先の規範」、置き�
 |---|---|---|
 | source 列の説明 | Catalog in-place（REST Update Column）。PDS を作らない・触らない。全下流に `descriptionInherited` として継承 | 自走可（バッチ宣言に含める）。rollback は元値の逆適用 |
 | PDS の field desc・grain | **desc-only Overwrite**（`calcs` を含まない spec のみ。preflight + XML diff ゲート + LUID 検証を通過したときだけ publish） | **バッチ宣言 1 回**で自走可。per-PDS の事前確認は置かない。rollback は `--rollback` |
-| calc 注入 | `CreateNew` で別名 draft（例 `…__augmented`）を作る | draft 作成は自走可。本番反映（promote）は承認必須 |
+| calc 注入 | `CreateNew` で別名 draft（例 `…__augmented`）を作る。draft の preflight は止めずに warnings を返す（埋め込み資格情報を引き継がない等） | draft 作成は自走可。warnings は事後報告に含める。本番反映（promote）は承認必須で、承認後も preflight の block で機械的に止まる |
 | 内容変更を伴う Overwrite（promote 含む） | 破壊的（下流 workbook を巻き込みうる） | **明示要求 + 影響の提示 + ユーザー承認** |
 | workbook（rewirer） | 既定 `CreateNew`（rewired 版）。本番 WB の Overwrite は破壊的 | draft 作成は自走可。本番 Overwrite は承認必須 |
 | Knowledge の BP | Tableau MCP `manage-knowledge-context` のみ。draft は無く、書いた時点で全員に効く | create / update はバッチ宣言 1 回で自走可。ただし点検（参照切れ）で error / unknown が 0 件の項目に限る（機械ゲート）。書き込み前のスナップショットを取り消しの基準として保存し、事後報告に contextId と取り消し手順を載せる。delete は対象を示して承認必須 |

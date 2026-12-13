@@ -45,21 +45,25 @@ if hasattr(sys.stdout, "reconfigure"):
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tableau_auth import signed_in_server  # noqa: E402
-from metadata_api import graphql  # noqa: E402
+from metadata_api import graphql_paged  # noqa: E402
 
 QUERY = """
-{
-  publishedDatasources {
-    luid name projectName description vizportalUrlId
-    upstreamTables { name }
-    fields {
-      __typename name description
-      ... on ColumnField { dataType upstreamColumns { luid } }
-      ... on CalculatedField { dataType formula }
+query ($first: Int!, $after: String) {
+  publishedDatasourcesConnection(first: $first, after: $after) {
+    nodes {
+      luid name projectName description vizportalUrlId
+      upstreamTables { name }
+      fields {
+        __typename name description
+        ... on ColumnField { dataType upstreamColumns { luid } }
+        ... on CalculatedField { dataType formula }
+      }
     }
+    pageInfo { hasNextPage endCursor }
   }
 }
 """
+JST = datetime.timezone(datetime.timedelta(hours=9))
 
 CSS = """
 :root { --fg:#16181c; --bg:#fff; --muted:#5b6470; --line:#dde1e7; --accent:#2563a8;
@@ -331,7 +335,7 @@ def main():
     prov = load_provenance([Path(d) for d in args.spec_dir])
 
     with signed_in_server() as server:
-        ds = graphql(server, QUERY, {}).get("publishedDatasources") or []
+        ds = graphql_paged(server, QUERY, "publishedDatasourcesConnection")
         server_address = server.server_address
 
     # Web UI への深いリンクは vizportalUrlId から組み立てる。REST の webpageUrl は
@@ -384,7 +388,8 @@ def main():
         raise SystemExit("対象 PDS が 0 件。--projects / --names を確認")
 
     scope = args.projects or args.names
-    generated = datetime.datetime.now().strftime("%Y-%m-%d %H:%M JST")
+    # 実行環境のローカル時刻ではなく JST に変換してから JST と表示する
+    generated = datetime.datetime.now(JST).strftime("%Y-%m-%d %H:%M JST")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(build_html(rows, scope, generated, bool(args.spec_dir)),

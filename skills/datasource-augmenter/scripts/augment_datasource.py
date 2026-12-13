@@ -58,6 +58,7 @@ import requests  # noqa: E402
 import tableauserverclient as TSC  # noqa: E402
 from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
 from metadata_api import graphql  # noqa: E402
+from rest_api import rest_get_all  # noqa: E402
 
 # Tableau Desktop の慣例に合わせた calc の opaque id プレフィックス
 CALC_NAME_PREFIX = "[Calculation_steward_"
@@ -227,7 +228,7 @@ def inject_calcs(txt: str, calcs: list[dict]) -> str:
     return _insert_at_datasource_level(txt, blocks)
 
 
-# --- desc-only Overwrite: diff gate & preflight --------------------------------
+# --- desc-only Overwrite の diff ゲートと、全モード共通の preflight ----------------
 def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     """publish 前の機械証明: 編集差分が <desc> 関連に限られることを確認する。
 
@@ -284,8 +285,17 @@ def _rest_get(server, path: str, params: dict | None = None):
     return r.json()
 
 
-def preflight_desc_only(server, source_luid: str, oauth_username: str | None = None) -> dict:
-    """desc-only Overwrite を自走してよいかを機械判定する。
+def preflight_republish(server, source_luid: str, oauth_username: str | None = None,
+                        *, enforce: bool = True, check_flows: bool | None = None) -> dict:
+    """source PDS を republish してよいかを機械判定する（全モード共通）。
+
+    enforce=True（Overwrite・calc 込み Overwrite）: 下記の block 条件で
+    ok=False にし、呼び出し側は publish せず中止する。
+    enforce=False（CreateNew・--rollback）: block 条件は warnings に落とす（ok は常に True）。
+    CreateNew は元 PDS を書き換えないので upstream flow は見ない。draft は資格情報を
+    embed し直さない限りリフレッシュできない、という注意に使う。--rollback は
+    check_flows=True で flow も見るが、巻き戻しは出口なので止めない。
+    check_flows の既定は enforce と同じ。
 
     - connections: embedPassword=true の接続があれば block。republish は connection
       オブジェクトを作り直すため、埋め込み資格情報は失われうる（資格情報を埋めない
@@ -300,29 +310,44 @@ def preflight_desc_only(server, source_luid: str, oauth_username: str | None = N
       往復は通常数分で、実行と重なったケースは round-trip 検証と次回 flow 実行で
       自己回復する）。
     """
-    pf: dict = {"ok": True, "blocks": [], "warnings": []}
+    pf: dict = {"ok": True, "enforced": enforce, "blocks": [], "warnings": []}
 
-    conns = (_rest_get(server, f"datasources/{source_luid}/connections")
-             .get("connections", {}) or {}).get("connection", [])
+    def _fail(msg: str) -> None:
+        if enforce:
+            pf["ok"] = False
+            pf["blocks"].append(msg)
+        else:
+            pf["warnings"].append(msg)
+
+    try:
+        conns = (_rest_get(server, f"datasources/{source_luid}/connections")
+                 .get("connections", {}) or {}).get("connection", [])
+    except Exception as e:
+        if enforce:
+            raise  # 書き換える側は確認できないまま進めない
+        pf["warnings"].append(f"接続の確認に失敗: {str(e)[:150]}")
+        return pf
     embedded = [c for c in conns if str(c.get("embedPassword")).lower() == "true"]
     pf["connections"] = {"n": len(conns), "embed_password": [c["id"] for c in embedded]}
     if embedded and not oauth_username:
-        pf["ok"] = False
-        pf["blocks"].append(
+        _fail(
             f"embedPassword=true の接続あり: {[c['id'] for c in embedded]}。"
+            "republish 先の PDS は埋め込み資格情報を失い、extract を更新できなくなる。"
             "OAuth コネクタ（BigQuery / Google Drive 等）なら spec の"
             " connection_credentials.oauth_username（= 接続の userName）を指定すると"
             "実行ユーザーの Saved Credential を embed し直して republish できる。")
     elif embedded and oauth_username:
         mismatch = [c["id"] for c in embedded if c.get("userName") != oauth_username]
         if mismatch:
-            pf["ok"] = False
-            pf["blocks"].append(
+            _fail(
                 f"oauth_username {oauth_username!r} が接続の userName と不一致: {mismatch}。"
-                "実行ユーザーの Saved Credential では認証できないため中止。")
+                "実行ユーザーの Saved Credential では認証できない。")
         else:
             pf["reembed"] = {"oauth_username": oauth_username,
                              "connections": [c["id"] for c in embedded]}
+
+    if not (enforce if check_flows is None else check_flows):
+        return pf
 
     try:
         flows = (graphql(server,
@@ -332,14 +357,13 @@ def preflight_desc_only(server, source_luid: str, oauth_username: str | None = N
         pf["upstream_flows"] = [{"luid": f["luid"], "name": f["name"]} for f in flows]
         flow_luids = {f["luid"] for f in flows}
         if flow_luids:
-            runs = (_rest_get(server, "flows/runs").get("flowRuns", {}) or {}).get("flowRuns", [])
+            # flow run の一覧はページングされる。全ページ読まないと実行中の run を見落とす。
+            runs = rest_get_all(server, "flows/runs", "flowRuns", "flowRuns")
             active = [r for r in runs
                       if r.get("flowId") in flow_luids
                       and r.get("status") in ("InProgress", "Pending", "Queued")]
             if active:
-                pf["ok"] = False
-                pf["blocks"].append(
-                    f"実行中の upstream flow run: {[r.get('id') for r in active]}")
+                _fail(f"実行中の upstream flow run: {[r.get('id') for r in active]}")
             tasks = (_rest_get(server, "tasks/runFlow").get("tasks", {}) or {}).get("task", [])
             next_runs = [t.get("flowRun", {}).get("schedule", {}).get("nextRunAt")
                          for t in tasks
@@ -356,12 +380,69 @@ def preflight_desc_only(server, source_luid: str, oauth_username: str | None = N
 
 
 # --- verify --------------------------------------------------------------------
+def _ws(s: str) -> str:
+    """空白の連なりを 1 つに畳む。
+
+    desc の照合が改行表現の差で落ちないよう、両辺をこれで揃える。formula には使わない。
+    """
+    return " ".join((s or "").split())
+
+
+def _formula_norm(s: str | None) -> str:
+    """formula の照合用。改行コード（CRLF / CR / LF）だけを揃え、空白は畳まない。
+
+    formula の改行は意味を持つ（`//` コメントは行末まで）。空白を畳むと、改行が
+    空白に化けて後続の式がコメントに飲まれた .tds も合格になってしまう。
+    """
+    return (s or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _columns_for(root, field: str) -> list:
+    """inject_description と同じ規則で、表示名 field の <column> を探す。
+
+    caption='X' を優先し、caption を持つ列が無ければ caption の無い name='[X]' を使う
+    （caption は表示名と内部名が違うときだけ存在する）。
+    """
+    cols = list(root.iter("column"))
+    by_caption = [c for c in cols if c.get("caption") == field]
+    if by_caption:
+        return by_caption
+    return [c for c in cols if c.get("caption") is None and c.get("name") == f"[{field}]"]
+
+
 def verify_tds(txt: str, spec: dict) -> dict:
+    """編集が対象の列そのものに入っているかを ElementTree で確かめる。
+
+    desc: 対象列の直下の <desc> のテキストが期待文を含むこと。別の列に同じ文が
+    あっても合格にしない。calc: caption が一致する <column> が <calculation> 子を持ち、
+    その formula が期待式と一致すること（改行コードだけを揃えて比較）。
+    """
     checks = {}
+    try:
+        root = ET.fromstring(txt.lstrip("﻿"))
+    except ET.ParseError as e:
+        print(f"verify_tds: .tds を XML として読めない: {e}", file=sys.stderr)
+        root = None
     for d in spec.get("descriptions", []):
-        checks[f"desc:{d['field_caption']}"] = _xml_escape(d["text"]) in txt
+        want = _ws(d["text"])
+        ok = False
+        if root is not None:
+            for col in _columns_for(root, d["field_caption"]):
+                for desc in col.findall("desc"):
+                    if want in _ws("".join(desc.itertext())):
+                        ok = True
+        checks[f"desc:{d['field_caption']}"] = ok
     for c in spec.get("calcs", []):
-        checks[f"calc:{c['caption']}"] = _xml_escape(c["caption"]) in txt
+        want = _formula_norm(c["formula"])
+        ok = False
+        if root is not None:
+            for col in root.iter("column"):
+                if col.get("caption") != c["caption"]:
+                    continue
+                if any(_formula_norm(calc.get("formula")) == want
+                       for calc in col.findall("calculation")):
+                    ok = True
+        checks[f"calc:{c['caption']}"] = ok
     return checks
 
 
@@ -462,7 +543,13 @@ def rollback(spec_path: str, out_dir: str) -> None:
     orig = Path(out_dir) / "original.tdsx"
     if not orig.exists():
         raise SystemExit(f"original.tdsx not found in {out_dir}")
+    creds = _oauth_credentials(spec)  # 巻き戻しも republish。embed を同様に保持する
     with signed_in_server() as server:
+        # 巻き戻しは壊れた状態からの出口なので、preflight では止めない。同じ判定を
+        # 回し、block に当たる条件（資格情報の不足・実行中の flow）は warnings に出す。
+        preflight = preflight_republish(server, spec["source_luid"],
+                                        creds.name if creds else None,
+                                        enforce=False, check_flows=True)
         src_item = server.datasources.get_by_id(spec["source_luid"])
         item = TSC.DatasourceItem(src_item.project_id)
         item.name = src_item.name
@@ -472,13 +559,19 @@ def rollback(spec_path: str, out_dir: str) -> None:
             Path(out_dir), spec["source_luid"], src_item.description)
         if desc:
             item.description = desc
-        creds = _oauth_credentials(spec)  # 巻き戻しも republish。embed を同様に保持する
         published = publish_tdsx(server, item, str(orig),
                                  TSC.Server.PublishMode.Overwrite, creds)
         got = server.datasources.get_by_id(published.id).description or None
-        result = {"phase": "rollback", "published_luid": published.id,
+        # 巻き戻す前の PDS が資格情報を埋めていて、embed し直せなかった（oauth_username が
+        # 無い・不一致）なら、巻き戻した PDS は資格情報を失っている。止めはしないが、
+        # 黙って成功にはしない。
+        embedded_before = bool((preflight.get("connections") or {}).get("embed_password"))
+        result = {"phase": "rollback",
+                  "credentials_dropped": embedded_before and "reembed" not in preflight,
+                  "published_luid": published.id,
                   "luid_preserved": published.id == spec["source_luid"],
                   "grain_source": desc_source,
+                  "preflight": preflight,
                   # 控えが無い旧 out-dir では元の grain が分からないので null（未検証）
                   "grain_restored": (got == desc) if desc_source == "rollback_meta" else None}
         if desc_source == "current":
@@ -488,7 +581,9 @@ def rollback(spec_path: str, out_dir: str) -> None:
         if creds:
             result["embed_check"] = verify_embed(server, published.id)
         print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
-        if not result["luid_preserved"] or result["grain_restored"] is False:
+        embed_lost = "embed_check" in result and not result["embed_check"]["embed_password_all"]
+        if (not result["luid_preserved"] or result["grain_restored"] is False
+                or result["credentials_dropped"] or embed_lost):
             raise SystemExit(2)
 
 
@@ -526,16 +621,17 @@ def main():
     oauth_username = oauth_creds.name if oauth_creds else None
 
     with signed_in_server() as server:
-        preflight = None
-        if desc_only:
-            preflight = preflight_desc_only(server, source_luid, oauth_username)
-            if not preflight["ok"]:
-                result = {"mode": mode, "desc_only": True, "preflight": preflight,
-                          "verified": False, "aborted": "preflight"}
-                (out / "result.json").write_text(
-                    json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-                print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
-                raise SystemExit(2)
+        # preflight は全モードで実行する。Overwrite（desc-only・calc 込みとも）は
+        # block 条件で中止し、CreateNew は元 PDS を書き換えないので warnings に留める。
+        preflight = preflight_republish(server, source_luid, oauth_username,
+                                        enforce=(mode == "Overwrite"))
+        if not preflight["ok"]:
+            result = {"mode": mode, "desc_only": desc_only, "preflight": preflight,
+                      "verified": False, "aborted": "preflight"}
+            (out / "result.json").write_text(
+                json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+            print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
+            raise SystemExit(2)
 
         # download source（filepath は拡張子抜きで渡す。TSC が正しい拡張子を付ける）
         src_item = server.datasources.get_by_id(source_luid)

@@ -16,9 +16,13 @@ POST {SERVER}/api/metadata/graphql を呼ぶ。
 
 Usage:
     from tableau_auth import signed_in_server
-    from metadata_api import graphql
+    from metadata_api import graphql, graphql_paged
     with signed_in_server() as server:
         data = graphql(server, "query { publishedDatasources(first:1){ name luid } }")
+        nodes = graphql_paged(server, "query($first:Int!,$after:String){"
+                              "publishedDatasourcesConnection(first:$first,after:$after)"
+                              "{nodes{name luid} pageInfo{hasNextPage endCursor}}}",
+                              "publishedDatasourcesConnection")
 """
 from __future__ import annotations
 
@@ -47,6 +51,33 @@ def graphql(server, query: str, variables: dict | None = None) -> dict:
     if payload.get("errors"):
         raise RuntimeError(f"GraphQL errors: {json.dumps(payload['errors'])[:800]}")
     return payload.get("data", {})
+
+
+def graphql_paged(server, query: str, connection_field: str,
+                  variables: dict | None = None, page_size: int = 50) -> list[dict]:
+    """`*Connection(first:, after:)` を cursor で最後まで読み、nodes を連結して返す。
+
+    query は `$first: Int!` と `$after: String` を受け、`connection_field` の下に
+    `nodes{...}` と `pageInfo{hasNextPage endCursor}` を持つこと。
+    Metadata API のノード上限は入れ子（fields 等）も数えるため、page_size は小さめにする。
+    """
+    out: list[dict] = []
+    after = None
+    while True:
+        conn = graphql(server, query,
+                       {**(variables or {}), "first": page_size, "after": after}).get(connection_field)
+        if conn is None:
+            raise RuntimeError(f"{connection_field}: 応答に connection が無い")
+        out.extend(conn.get("nodes") or [])
+        info = conn.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return out
+        nxt = info.get("endCursor")
+        if not nxt:
+            raise RuntimeError(f"{connection_field}: hasNextPage=true だが endCursor が無い")
+        if nxt == after:
+            raise RuntimeError(f"{connection_field}: endCursor が進まない（同じページの繰り返し）")
+        after = nxt
 
 
 if __name__ == "__main__":
