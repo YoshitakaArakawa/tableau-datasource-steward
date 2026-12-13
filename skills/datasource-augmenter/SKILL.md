@@ -30,7 +30,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - **grain は publish 時にしか設定できない**。Overwrite で spec に `datasource.description` が無ければ既存 grain を読んで引き継ぐ（消さない）。
 - **OAuth コネクタ（BigQuery / Google Drive 等）の republish は embed 済み資格情報を失う**。spec の `connection_credentials.oauth_username` を指定すると、publish 時に実行ユーザーの Saved Credential を embed し直し（生トークンは API に流れない）、publish 後に `embed_check` で維持を検証して `verified` の合否に含める。前提・制約は [references/change-set-format.md](references/change-set-format.md) を参照。
 - **発行の経路は `publish_tdsx()` 1 か所に閉じる**。XML 編集・ゲート・検証はその外側に置く。公式 Tableau MCP に datasource の発行ツールが提供されたら（20261122 時点では無い）、この関数だけを差し替え、ゲートと検証は残す。差し替え先が grain（`item.description`）と OAuth の資格情報（`creds`）を受け取れることを先に確かめる。
-- **巻き戻し**: republish 経路は `--rollback`（保全済み `original.tdsx` を Overwrite 再 publish）、source 列経路は `rollback` サブコマンド（記録済みの元値へ逆適用）、CreateNew draft は `cleanup_drafts.py`（ガード付き削除）。
+- **巻き戻し**: republish 経路は `--rollback`（保全済み `original.tdsx` を Overwrite 再 publish し、grain を `rollback.json` の編集前の値に戻す）、source 列経路は `rollback` サブコマンド（記録済みの元値へ逆適用）、CreateNew draft は `cleanup_drafts.py`（ガード付き削除）。
 
 ## スコープ
 
@@ -79,7 +79,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認
 - [ ] 検証 NG なら out-dir の `edited.tds` / `verified.tds` を読み、原因（caption 不一致・formula 構文・survive せず）を切り分け。必要なら `--rollback` で巻き戻す
 
-スクリプトは編集前 `original.tdsx` を必ず保存する（rollback 用）。
+スクリプトは編集前の `original.tdsx` と `rollback.json`（編集前の grain）を必ず保存する（rollback 用）。
 
 ## XML 編集の要点
 
