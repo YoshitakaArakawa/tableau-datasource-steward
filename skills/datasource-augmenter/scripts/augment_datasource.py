@@ -228,7 +228,7 @@ def inject_calcs(txt: str, calcs: list[dict]) -> str:
     return _insert_at_datasource_level(txt, blocks)
 
 
-# --- desc-only Overwrite: diff gate & preflight --------------------------------
+# --- desc-only Overwrite の diff ゲートと、全モード共通の preflight ----------------
 def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     """publish 前の機械証明: 編集差分が <desc> 関連に限られることを確認する。
 
@@ -285,8 +285,15 @@ def _rest_get(server, path: str, params: dict | None = None):
     return r.json()
 
 
-def preflight_desc_only(server, source_luid: str, oauth_username: str | None = None) -> dict:
-    """desc-only Overwrite を自走してよいかを機械判定する。
+def preflight_republish(server, source_luid: str, oauth_username: str | None = None,
+                        *, enforce: bool = True) -> dict:
+    """source PDS を republish してよいかを機械判定する（全モード共通）。
+
+    enforce=True（Overwrite・calc 込み Overwrite・--rollback）: 下記の block 条件で
+    ok=False にし、呼び出し側は publish せず中止する。
+    enforce=False（CreateNew）: 接続の確認だけを行い、block 条件は warnings に落とす
+    （ok は常に True）。元 PDS は書き換えないので upstream flow は見ない。draft は
+    資格情報を embed し直さない限りリフレッシュできない、という注意に使う。
 
     - connections: embedPassword=true の接続があれば block。republish は connection
       オブジェクトを作り直すため、埋め込み資格情報は失われうる（資格情報を埋めない
@@ -301,29 +308,44 @@ def preflight_desc_only(server, source_luid: str, oauth_username: str | None = N
       往復は通常数分で、実行と重なったケースは round-trip 検証と次回 flow 実行で
       自己回復する）。
     """
-    pf: dict = {"ok": True, "blocks": [], "warnings": []}
+    pf: dict = {"ok": True, "enforced": enforce, "blocks": [], "warnings": []}
 
-    conns = (_rest_get(server, f"datasources/{source_luid}/connections")
-             .get("connections", {}) or {}).get("connection", [])
+    def _fail(msg: str) -> None:
+        if enforce:
+            pf["ok"] = False
+            pf["blocks"].append(msg)
+        else:
+            pf["warnings"].append(msg)
+
+    try:
+        conns = (_rest_get(server, f"datasources/{source_luid}/connections")
+                 .get("connections", {}) or {}).get("connection", [])
+    except Exception as e:
+        if enforce:
+            raise  # 書き換える側は確認できないまま進めない
+        pf["warnings"].append(f"接続の確認に失敗: {str(e)[:150]}")
+        return pf
     embedded = [c for c in conns if str(c.get("embedPassword")).lower() == "true"]
     pf["connections"] = {"n": len(conns), "embed_password": [c["id"] for c in embedded]}
     if embedded and not oauth_username:
-        pf["ok"] = False
-        pf["blocks"].append(
+        _fail(
             f"embedPassword=true の接続あり: {[c['id'] for c in embedded]}。"
+            "republish 先の PDS は埋め込み資格情報を失い、extract を更新できなくなる。"
             "OAuth コネクタ（BigQuery / Google Drive 等）なら spec の"
             " connection_credentials.oauth_username（= 接続の userName）を指定すると"
             "実行ユーザーの Saved Credential を embed し直して republish できる。")
     elif embedded and oauth_username:
         mismatch = [c["id"] for c in embedded if c.get("userName") != oauth_username]
         if mismatch:
-            pf["ok"] = False
-            pf["blocks"].append(
+            _fail(
                 f"oauth_username {oauth_username!r} が接続の userName と不一致: {mismatch}。"
-                "実行ユーザーの Saved Credential では認証できないため中止。")
+                "実行ユーザーの Saved Credential では認証できない。")
         else:
             pf["reembed"] = {"oauth_username": oauth_username,
                              "connections": [c["id"] for c in embedded]}
+
+    if not enforce:
+        return pf
 
     try:
         flows = (graphql(server,
@@ -490,7 +512,17 @@ def rollback(spec_path: str, out_dir: str) -> None:
     orig = Path(out_dir) / "original.tdsx"
     if not orig.exists():
         raise SystemExit(f"original.tdsx not found in {out_dir}")
+    creds = _oauth_credentials(spec)  # 巻き戻しも republish。embed を同様に保持する
     with signed_in_server() as server:
+        # 巻き戻しも Overwrite の republish なので、同じ preflight で止める。埋め込み
+        # 資格情報を黙って落とすと、巻き戻した PDS の extract が更新できなくなる。
+        preflight = preflight_republish(server, spec["source_luid"],
+                                        creds.name if creds else None)
+        if not preflight["ok"]:
+            print("RESULT_JSON:", json.dumps(
+                {"phase": "rollback", "preflight": preflight, "aborted": "preflight"},
+                ensure_ascii=False))
+            raise SystemExit(2)
         src_item = server.datasources.get_by_id(spec["source_luid"])
         item = TSC.DatasourceItem(src_item.project_id)
         item.name = src_item.name
@@ -500,13 +532,13 @@ def rollback(spec_path: str, out_dir: str) -> None:
             Path(out_dir), spec["source_luid"], src_item.description)
         if desc:
             item.description = desc
-        creds = _oauth_credentials(spec)  # 巻き戻しも republish。embed を同様に保持する
         published = publish_tdsx(server, item, str(orig),
                                  TSC.Server.PublishMode.Overwrite, creds)
         got = server.datasources.get_by_id(published.id).description or None
         result = {"phase": "rollback", "published_luid": published.id,
                   "luid_preserved": published.id == spec["source_luid"],
                   "grain_source": desc_source,
+                  "preflight": preflight,
                   # 控えが無い旧 out-dir では元の grain が分からないので null（未検証）
                   "grain_restored": (got == desc) if desc_source == "rollback_meta" else None}
         if desc_source == "current":
@@ -554,16 +586,17 @@ def main():
     oauth_username = oauth_creds.name if oauth_creds else None
 
     with signed_in_server() as server:
-        preflight = None
-        if desc_only:
-            preflight = preflight_desc_only(server, source_luid, oauth_username)
-            if not preflight["ok"]:
-                result = {"mode": mode, "desc_only": True, "preflight": preflight,
-                          "verified": False, "aborted": "preflight"}
-                (out / "result.json").write_text(
-                    json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-                print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
-                raise SystemExit(2)
+        # preflight は全モードで実行する。Overwrite（desc-only・calc 込みとも）は
+        # block 条件で中止し、CreateNew は元 PDS を書き換えないので warnings に留める。
+        preflight = preflight_republish(server, source_luid, oauth_username,
+                                        enforce=(mode == "Overwrite"))
+        if not preflight["ok"]:
+            result = {"mode": mode, "desc_only": desc_only, "preflight": preflight,
+                      "verified": False, "aborted": "preflight"}
+            (out / "result.json").write_text(
+                json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+            print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
+            raise SystemExit(2)
 
         # download source（filepath は拡張子抜きで渡す。TSC が正しい拡張子を付ける）
         orig_tdsx = Path(server.datasources.download(
