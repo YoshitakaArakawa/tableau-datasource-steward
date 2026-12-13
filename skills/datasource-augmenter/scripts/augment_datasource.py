@@ -416,6 +416,22 @@ def write_rollback_meta(out_dir: Path, source_luid: str, description: str | None
         json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def has_rollback_backup(out_dir: Path, source_luid: str) -> bool:
+    """out-dir に、この PDS の控え（original.tdsx と rollback.json の対）が既にあるか。
+
+    別の PDS の控えが残っている out-dir は取り違えなので止める。
+    """
+    meta_path = out_dir / ROLLBACK_META
+    if not meta_path.exists() or not (out_dir / "original.tdsx").exists():
+        return False
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("source_luid") != source_luid:
+        raise SystemExit(
+            f"{out_dir} には別の PDS（{meta.get('source_luid')!r}）の控えがある。"
+            "out-dir を分ける。")
+    return True
+
+
 def rollback_description(out_dir: Path, source_luid: str,
                          current: str | None) -> tuple[str | None, str]:
     """巻き戻しで publish に渡す grain と、その出所を返す。
@@ -445,7 +461,7 @@ def rollback(spec_path: str, out_dir: str) -> None:
         item = TSC.DatasourceItem(src_item.project_id)
         item.name = src_item.name
         # grain は publish 時にしか設定できない。編集前の値を渡す。元が未設定なら
-        # 渡さない（Overwrite は description を渡さないと grain を消す）。
+        # 渡さない。消えたかどうかは下の読み直し（grain_restored）で確かめる。
         desc, desc_source = rollback_description(
             Path(out_dir), spec["source_luid"], src_item.description)
         if desc:
@@ -516,11 +532,19 @@ def main():
                 raise SystemExit(2)
 
         # download source（filepath は拡張子抜きで渡す。TSC が正しい拡張子を付ける）
-        orig_tdsx = Path(server.datasources.download(
-            source_luid, filepath=str(out / "original"), include_extract=True))
-        # 巻き戻しメタは original.tdsx と対で残す。grain を書き換える前の値を控える。
         src_item = server.datasources.get_by_id(source_luid)
-        write_rollback_meta(out, source_luid, src_item.description)
+        if has_rollback_backup(out, source_luid):
+            # 同じ out-dir への再実行（resume 等）。控えは最初の実行のものを保つ。
+            # ここで取り直すと、前回の実行が書き換えた後の状態が「編集前」として残り、
+            # 巻き戻しても元に戻らなくなる。今回の編集元は別名で取得する。
+            orig_tdsx = Path(server.datasources.download(
+                source_luid, filepath=str(out / "source_current"), include_extract=True))
+            print(f"[rollback] 既存の控え（original.tdsx / {ROLLBACK_META}）を保った")
+        else:
+            orig_tdsx = Path(server.datasources.download(
+                source_luid, filepath=str(out / "original"), include_extract=True))
+            # 巻き戻しメタは original.tdsx と対で残す。grain を書き換える前の値を控える。
+            write_rollback_meta(out, source_luid, src_item.description)
         tds_name, txt, src_zip = read_tds(orig_tdsx)
         orig_txt = txt  # diff ゲートの比較元。ディスク経由にしない（下記 newline 注記）
         # evidence の .tds は newline='' で無変換書き出し。既定の write_text は Windows で
