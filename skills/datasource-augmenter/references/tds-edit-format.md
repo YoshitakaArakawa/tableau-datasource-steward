@@ -64,7 +64,7 @@ PDS フィールドの description スロットを直接書く REST / Metadata A
 | `name` | XML 内 ID。`[Calculation_<id>]` 形式。複数注入時は連番で衝突回避 |
 | `datatype` | `real` / `integer` / `string` / `boolean` / `date` / `datetime` |
 | `role` / `type` | `measure`+`quantitative` / `dimension`+`nominal` 等 |
-| `<calculation>` | `class='tableau'`、`formula` は XML escape 済みの Tableau Calc 式 |
+| `<calculation>` | `class='tableau'`、`formula` は XML escape 済みの Tableau Calc 式。属性値なので、改行とタブは文字参照（`&#10;` / `&#13;` / `&#9;`）で書く。生の改行はパーサが空白に読み替え、`//` コメントが後続の式を飲み込む |
 | `<desc>`（任意） | calc 自体の説明 |
 
 formula 内の `'` は `&apos;`、`<` は `&lt;` 等にエスケープする。日本語列名・式はそのまま UTF-8 で書ける。
