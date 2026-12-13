@@ -19,7 +19,7 @@
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/tableau_auth.py` | サインイン。`signed_in_server()`。既定は OAuth (PKCE) でセッションをユーザー単位のディレクトリにキャッシュする。`STEWARD_AUTH=pat`（または `PAT_NAME` / `PAT_VALUE` あり）で PAT を使い、キャッシュせず終了時にサインアウトする。`status` サブコマンドが機械前チェック（exit 0 = サインイン可能）。`.env` は作業ディレクトリから親へ探す |
+| `scripts/tableau_auth.py` | サインイン。`signed_in_server()`。既定は OAuth (PKCE) でセッションをユーザー単位のディレクトリにキャッシュする。`STEWARD_AUTH=pat` のときだけ PAT を使い（自動切替しない。Tableau MCP と同じ変数名のため）、キャッシュせず終了時にサインアウトする。`status` サブコマンドが機械前チェック（exit 0 = サインイン可能）。`.env` は作業ディレクトリから親へ探す |
 | `scripts/metadata_api.py` | Metadata API (GraphQL) client。`graphql(server, query, vars)` |
 | `scripts/batch_augment.py` | メタデータ整備バッチの orchestrator。`estimate` / `run` |
 | `scripts/metadata_report.py` | 成果物レビュー面の生成（読取専用） |

@@ -22,9 +22,11 @@ Two sign-in modes, chosen by STEWARD_AUTH (`oauth` | `pat`):
   server.auth.sign_in (documented REST API sign-in). Nothing is cached; the
   session is signed out when the context exits.
 
-When STEWARD_AUTH is unset, pat is used if both PAT_NAME and PAT_VALUE are set,
-otherwise oauth. The PAT variable names match the Tableau MCP server's so one
-.env can serve both. JWT sign-in (Connected App / UAT) is not implemented.
+PAT mode is explicit-only: unset STEWARD_AUTH means oauth even when PAT_NAME /
+PAT_VALUE exist. The Tableau MCP server reads the same variable names, and a PAT
+signing in again invalidates its earlier session, so auto-switching would make
+steward and the MCP server sign each other out. Use a PAT for steward that is
+different from the MCP server's. JWT sign-in (Connected App / UAT) is not implemented.
 
 Required .env variables: SERVER, SITE_NAME
 Optional .env variables: OAUTH_CALLBACK_PORT (default 8765), STEWARD_AUTH,
@@ -113,18 +115,17 @@ PAT_VALUE_VAR = "PAT_VALUE"
 def auth_mode() -> str:
     """Return 'oauth' or 'pat'.
 
-    STEWARD_AUTH wins when set. When unset, 'pat' if both PAT variables are
-    present (environment or .env), otherwise 'oauth'.
+    'pat' only when STEWARD_AUTH=pat. Unset means 'oauth' even if PAT variables
+    exist: the Tableau MCP server reads the same names, and auto-switching would
+    make the two sign each other out (see the module docstring).
     """
     _load_env()
     requested = (os.environ.get("STEWARD_AUTH") or "").strip().lower()
-    if requested:
-        if requested not in AUTH_MODES:
-            sys.exit(f"ERROR: STEWARD_AUTH must be one of {AUTH_MODES}, got {requested!r}")
-        return requested
-    if os.environ.get(PAT_NAME_VAR) and os.environ.get(PAT_VALUE_VAR):
-        return "pat"
-    return "oauth"
+    if not requested:
+        return "oauth"
+    if requested not in AUTH_MODES:
+        sys.exit(f"ERROR: STEWARD_AUTH must be one of {AUTH_MODES}, got {requested!r}")
+    return requested
 
 
 def _pat_credentials() -> tuple[str, str]:
@@ -433,8 +434,9 @@ def _pat_sign_in(server_url: str, site_name: str) -> "TSC.Server":
     """Sign in with the PAT from the environment. Never caches the secret or the session token.
 
     Tableau invalidates the earlier session when the same PAT signs in again, so
-    concurrent runs sharing one PAT sign each other out. Run them one at a time,
-    or give each concurrent runner its own PAT.
+    concurrent runs sharing one PAT sign each other out, and so do steward and a
+    Tableau MCP server using the same PAT. Give each concurrent runner (and the MCP
+    server) its own PAT.
     """
     name, value = _pat_credentials()
     server = _new_server(server_url)
