@@ -25,7 +25,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - **preflight は全モードで自動実行する**。判定内容は次の 2 つ。
   - 接続: `embedPassword=true` の接続があれば block（republish は connection を作り直し、埋め込み資格情報を失うと extract を更新できない）。例外は spec の `connection_credentials.oauth_username` で OAuth 再 embed を明示した場合で、接続の userName 一致を検証して続行する。
   - upstream flow: 実行中の run があれば block（データ巻き戻り防止）。次回スケジュール実行が近ければ warning。
-  - Overwrite（desc-only・calc 込みとも）は block で中止する。CreateNew は元 PDS を書き換えないため、接続の判定だけを warnings に出して止めない（draft は資格情報を embed し直さない限りリフレッシュできない）。`--rollback` は壊れた状態からの出口なので止めず、同じ判定の結果を warnings に出して続行する。warnings に資格情報の不足や実行中の flow が出たら、巻き戻しの報告に必ず含める。
+  - Overwrite（desc-only・calc 込みとも）は block で中止する。CreateNew は元 PDS を書き換えないため、接続の判定だけを warnings に出して止めない（draft は資格情報を embed し直さない限りリフレッシュできない）。`--rollback` は壊れた状態からの出口なので止めず、同じ判定の結果を warnings に出して続行する。資格情報を embed し直せなかった巻き戻しは `credentials_dropped: true` と exit code 2 を返すので、接続の資格情報を設定し直すよう報告する。warnings に実行中の flow が出たら、巻き戻しの報告に必ず含める。
 - **desc-only Overwrite（spec に `calcs` が無い Overwrite）は準非破壊**。スクリプトが自動で次の安全装置を適用し、すべて通過したときだけ publish する。per-PDS の人間承認は不要（承認は**バッチ単位で 1 回**、事後報告に集約）。
   - preflight（上記）
   - XML diff ゲート: 編集差分が `<desc>`（と desc を載せるための合成 `<column>` 殻）に限られることを canonical XML 比較で publish 前に機械証明。それ以外の差分が 1 つでもあれば publish せず中止。

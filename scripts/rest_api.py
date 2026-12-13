@@ -36,6 +36,7 @@ def rest_get_all(server, path: str, collection: str, item: str,
     url = f"{server.server_address}/api/{server.version}/sites/{server.site_id}/{path}"
     headers = {"X-Tableau-Auth": server.auth_token, "Accept": "application/json"}
     out: list[dict] = []
+    last: list[dict] = []
     page = 1
     while True:
         q = dict(params or {})
@@ -45,6 +46,10 @@ def rest_get_all(server, path: str, collection: str, item: str,
             raise RuntimeError(f"REST GET {path} page {page}: HTTP {r.status_code} {r.text[:200]}")
         body = r.json()
         items = (body.get(collection) or {}).get(item) or []
+        if page > 1 and items == last:
+            # pageNumber を無視して同じページを返し続ける応答で、読み続けない
+            raise RuntimeError(f"REST GET {path}: page {page} が前のページと同じ内容")
+        last = items
         out.extend(items)
         pag = body.get("pagination")
         if not pag or not items:
