@@ -9,6 +9,10 @@ scripts/tableau_auth_pat.py
 # 認証情報（実値は commit しない。テンプレートは .env.template）
 .env
 
+# 旧版が置いた OAuth トークンキャッシュ（生 access_token を含む）。現行版はここに書かないが、
+# 旧版を使った checkout に残っていると commit されうるので、ignore を残す
+.auth-cache/
+
 .mcp.json
 
 # Python
