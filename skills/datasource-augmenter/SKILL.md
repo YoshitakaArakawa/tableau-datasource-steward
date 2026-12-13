@@ -87,7 +87,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - [ ] spec を読み、経路を判定：source 列の説明だけなら in-place、それ以外は republish
 - [ ] （source 列経路）`resolve` で 1:1 対応と addressable を確認 → `apply`。verify は REST 直読で即時確定
 - [ ] （republish 経路）spec の `mode`・`source_luid`・`target.new_name`（CreateNew 時必須）を検証。**calc を含む Overwrite**は下流影響を提示し承認を取得。**`field_properties` を含む Overwrite**は対象列と変更内容を提示して承認を取得し、`--approve-field-properties` を付ける
-- [ ] `augment_datasource.py` を実行（preflight → download → 編集 → diff ゲート（desc-only 時）→ publish → 再 DL 検証）。CreateNew では `preflight.warnings` を事後報告に含める
+- [ ] `augment_datasource.py` を実行（preflight → download → 編集 → diff ゲート（desc-only の Overwrite と、`field_properties` を含む spec）→ publish → 再 DL 検証）。CreateNew では `preflight.warnings` を事後報告に含める
 - [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認。`field_properties` を書いたときは `field_properties`（編集前の値）と `field_properties_graphql` も報告に含める
 - [ ] 検証 NG なら out-dir の `edited.tds` / `verified.tds` を読み、原因（caption 不一致・formula 構文・survive せず）を切り分け。必要なら `--rollback` で巻き戻す
 

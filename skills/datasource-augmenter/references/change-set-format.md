@@ -28,7 +28,7 @@ descriptions / calcs / field_properties / datasource.description のいずれか
 | フィールド | 必須 | 説明 |
 |---|---|---|
 | `source_luid` | yes | 編集元 PDS の LUID |
-| `mode` | no | `CreateNew`（既定）/ `Overwrite`。preflight は全モードで実行し、Overwrite は block で中止、CreateNew は warnings に出すだけで止めない。**`calcs` が空の Overwrite は desc-only モード**として XML diff ゲートも自動適用され、通過時のみ publish する（準非破壊）。`calcs` を含む Overwrite は従来どおり承認ゲート対象 |
+| `mode` | no | `CreateNew`（既定）/ `Overwrite`。preflight は全モードで実行し、Overwrite は block で中止、CreateNew は warnings に出すだけで止めない。**`calcs` も `field_properties` も無い Overwrite は desc-only モード**として XML diff ゲートも自動適用され、通過時のみ publish する（準非破壊）。`calcs` か `field_properties` を含む Overwrite は承認ゲート対象 |
 | `target.new_name` | CreateNew 時必須 | 出力 PDS 名。Overwrite では無視（元の名前を維持） |
 | `target.project_id` | no | 出力先 project LUID。省略時は source PDS の project を継承（Overwrite の同一性判定は「名前 + プロジェクト」なので、継承しないと別 PDS を作ってしまう） |
 | `datasource.description` | no | datasource レベルの説明（grain ステートメント等）。下記参照 |
@@ -91,7 +91,7 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 | `aggregation` | どちらか一方 | 新しい既定集計。`Avg` だけ（実物の .tds で綴りを確かめた値に限る） |
 | `role` | どちらか一方 | `dimension` だけ（measure → dimension）。`type` はスクリプトが `ordinal` にする。spec に `type` は書かない |
 | `expected_current.role` | yes | 棚卸し時点の role（`measure` / `dimension`）。現状と違えば書かない |
-| `expected_current.aggregation` | no | 棚卸し時点の既定集計（例 `Sum`）。指定があり、現状と違えば書かない（大文字小文字は無視） |
+| `expected_current.aggregation` | `aggregation` を書くとき yes | 棚卸し時点の既定集計（例 `Sum`）。現状と違えば書かない（大文字小文字は無視）。`role` を書くときは任意 |
 | `signal` | no | 根拠となった構造の目印（`nonadditive_sum` / `key_as_measure`）。報告用で、書き込みには使わない |
 
 ```json
@@ -123,7 +123,7 @@ Overwrite は `--approve-field-properties` が無ければ publish せず、`abo
   - `luid_preserved`: Overwrite で LUID が維持されたか（false なら `verified` も false）
   - `preflight`: 全モードで非 null。`ok` / `enforced`（Overwrite は true、CreateNew は false）/ `blocks` / `warnings` / `connections`（`embed_password` に埋め込み資格情報を持つ接続 ID）。Overwrite では加えて `upstream_flows` / `next_scheduled_run`、OAuth 再 embed が成立する場合は `reembed`。CreateNew では block 条件が `warnings` に入り、`ok` は常に true
   - `diff_gate`: desc-only モードと、`field_properties` を含む spec の判定内容（他は null）。`ok` / `synthesized_desc_columns` / `synthesized_mismatch`（合成した殻が既定値と違う）/ `property_columns` / `property_mismatch`（指定した列・属性以外が変わった、または値が spec と違う）/ `diff_head`（それ以外の差分の先頭）
-  - `field_properties`: 書き換えた列ごとの編集前の値（`had_column` / `role` / `type` / `aggregation` / `effective_aggregation`）と書いた属性（`set`）。同じ内容を `rollback.json` の `field_properties_before` にも控える
+  - `field_properties`: 書き換えた列ごとの編集前の値（`had_column` / `role` / `type` / `aggregation` / `effective_aggregation`）と書いた属性（`set`）。Overwrite では publish の後に、同じ内容を `rollback.json` の `field_properties_before` に控える（同じ out-dir への再実行では列ごとに足し、最初の値を保つ）
   - `field_properties_graphql`: Metadata API から見た反映（`role` / `aggregation` / `match`）。索引の遅延に左右されるので `verified` には含めない
   - 中止した場合は `aborted` に理由が入り exit code 2。値は `preflight` / `diff_gate` / `field_properties`（spec の不正、または現状が `expected_current` と違う。`error` に詳細）/ `field_properties_approval`（承認フラグなしの Overwrite）
   - `roundtrip_checks`（desc・calc の survive。publish 前の編集結果と再 DL した `.tds` の両方に同じ判定をかける）/ `calc_registered_graphql`（GraphQL での calc 登録確認）
