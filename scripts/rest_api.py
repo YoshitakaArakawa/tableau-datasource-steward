@@ -49,6 +49,8 @@ def rest_get_all(server, path: str, collection: str, item: str,
         pag = body.get("pagination")
         if not pag or not items:
             return out
-        if len(out) >= int(pag.get("totalAvailable", 0)):
+        total = pag.get("totalAvailable")
+        # totalAvailable が無い応答では、空ページが返るまで読み進める（1 ページで打ち切らない）
+        if total is not None and len(out) >= int(total):
             return out
         page += 1

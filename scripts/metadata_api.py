@@ -65,14 +65,19 @@ def graphql_paged(server, query: str, connection_field: str,
     after = None
     while True:
         conn = graphql(server, query,
-                       {**(variables or {}), "first": page_size, "after": after})[connection_field]
+                       {**(variables or {}), "first": page_size, "after": after}).get(connection_field)
+        if conn is None:
+            raise RuntimeError(f"{connection_field}: 応答に connection が無い")
         out.extend(conn.get("nodes") or [])
         info = conn.get("pageInfo") or {}
         if not info.get("hasNextPage"):
             return out
-        after = info.get("endCursor")
-        if not after:
+        nxt = info.get("endCursor")
+        if not nxt:
             raise RuntimeError(f"{connection_field}: hasNextPage=true だが endCursor が無い")
+        if nxt == after:
+            raise RuntimeError(f"{connection_field}: endCursor が進まない（同じページの繰り返し）")
+        after = nxt
 
 
 if __name__ == "__main__":
