@@ -10,7 +10,7 @@
 
 Knowledge への書き込みは行わない（書き込みは Tableau MCP の manage-knowledge-context）。
 本スクリプトは決定的に判定できる部分だけを担う。BP は global スコープだけを扱う
-（現行の Knowledge は global の BP しか設定できない）。
+（ノード単位の配置は、サイトで許可されていなければ書き込みが 403 で拒否される）。
 
 subcommands:
     init   Knowledge のスナップショットから台帳を作る（台帳が無いとき）
@@ -63,6 +63,10 @@ WORD_EDGE_R = r"(?![A-Za-z0-9_])"
 DEFAULT_MAX_CHECK_AGE_HOURS = 24
 # name の kind 接頭辞（"Term: ..."）
 KIND_PREFIX = re.compile(r"^(Usage|Term|Method|Cross-source metric):\s")
+# manage-knowledge-context が受け付ける上限（超えると呼び出しが拒否される）
+MAX_NAME_CHARS = 1000
+MAX_STATEMENT_CHARS = 10000
+MAX_STATEMENTS_PER_CONTEXT = 100
 
 
 def is_glob(name: str) -> bool:
@@ -95,6 +99,20 @@ def set_statements(it: dict, statements: list[str]) -> None:
         it["statement"] = statements[0]
 
 
+def limit_violations(it: dict) -> list[str]:
+    """Knowledge の書き込み上限を超える点を列挙する。超えたまま同期すると書き込みが拒否される。"""
+    out = []
+    name, statements = item_name(it), item_statements(it)
+    if len(name) > MAX_NAME_CHARS:
+        out.append(f"name が {len(name)} 文字（上限 {MAX_NAME_CHARS}）")
+    if len(statements) > MAX_STATEMENTS_PER_CONTEXT:
+        out.append(f"statements が {len(statements)} 件（上限 {MAX_STATEMENTS_PER_CONTEXT}）")
+    for i, s in enumerate(statements):
+        if len(s) > MAX_STATEMENT_CHARS:
+            out.append(f"statements[{i}] が {len(s)} 文字（上限 {MAX_STATEMENT_CHARS}）")
+    return out
+
+
 def load_ledger(path: str) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     names = []
@@ -103,6 +121,9 @@ def load_ledger(path: str) -> dict:
             raise SystemExit(f"ledger item lacks name/statements: {json.dumps(it, ensure_ascii=False)[:200]}")
         if it.get("scope", "global") != "global":
             raise SystemExit(f"global 以外の scope は扱わない: {item_name(it)}")
+        over = limit_violations(it)
+        if over:
+            raise SystemExit(f"Knowledge の上限を超える item: {item_name(it)[:80]!r}: " + " / ".join(over))
         names.append(item_name(it))
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
