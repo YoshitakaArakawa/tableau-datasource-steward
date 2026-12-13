@@ -1,11 +1,11 @@
 ---
 name: knowledge-curator
-description: Tableau Knowledge の Business Preference（BP、組織で共有する「どう使うか」の決まり）を整備する Skill。BP 台帳（英文・訳・理由・依存するフィールド名）を管理し、Tableau MCP の manage-knowledge-context で作成・更新し、BP と PDS メタデータの間の参照切れ（改名・削除されたデータソース名・フィールド名）と二重定義（BP が説明を言い換えている）を点検する。Business Preference を登録・更新したい、BP 台帳を Knowledge と同期したい、データソースの発行・上書き後に BP の参照が切れていないか点検したい、説明と BP の重複を見つけたいときに使う。
+description: Tableau Knowledge の Business Preference（BP、組織で共有する「どう使うか」の決まり）を整備する Skill。BP 台帳（英文・訳・理由・依存するフィールド名）を管理し、Tableau MCP の manage-knowledge-context で作成・更新し、BP と PDS メタデータの間の参照切れ（改名・削除されたデータソース名・フィールド名）と二重定義（BP が説明を言い換えている）を点検する。Business Preference を登録・更新したい、BP 台帳を Knowledge と同期したい、データソースの発行・上書き後に BP の参照が切れていないか点検したい、説明と BP の重複を見つけたい、Knowledge グラフの健全性スコアを確かめたいときに使う。
 ---
 
 # knowledge-curator
 
-Tableau Knowledge の Business Preference（BP）を、台帳・同期・点検の3モードで整備する。扱う BP は global スコープだけ（現行の Knowledge は global の BP しか設定できない）。BP はコンテキスト層（どう使うか）、PDS の構造と説明はメタデータ層（それは何か）。BP はメタデータを名前で参照するので、名前の変更で黙って壊れる。この Skill はその参照を守る。
+Tableau Knowledge の Business Preference（BP）を、台帳・同期・点検の3モードで整備する。扱う BP は global スコープだけ。`manage-knowledge-context` は `targetNodeId` でフィールド・データソース・workbook に紐づける配置も受け付けるが、サイトで許可されていなければ 403 で拒否されるため、この Skill は使わない。BP はコンテキスト層（どう使うか）、PDS の構造と説明はメタデータ層（それは何か）。BP はメタデータを名前で参照するので、名前の変更で黙って壊れる。この Skill はその参照を守る。
 
 **最優先の規範**:
 - BP の文面の正本は Knowledge。台帳は訳・理由・依存を添えた写しで、同期のたびに Knowledge と3方向比較する。
@@ -36,16 +36,16 @@ Tableau Knowledge の Business Preference（BP）を、台帳・同期・点検�
 
 進捗:
 - [ ] `inspect-knowledge-context`（`action: status`）で対象グラフの id を確かめ、台帳の `graph_id` と一致することを確認する。以降の `inspect-knowledge-context` / `manage-knowledge-context` の呼び出しには、すべて `graphId` にこの id を渡す。`graphId` を省くと primary グラフが読み書きされるため、primary を使うときも id を明示する。`plan` は `graph_id` の無い台帳を拒否する
-- [ ] `inspect-knowledge-context`（`action: list`, `limit: 100`）で全 statement を読み、応答の JSON をそのまま `<出力先>/knowledge_snapshot_before.json` に保存する（既存ファイルを上書きしない）。応答は statement 1 件が 1 行で、`plan` が `contextId` ごとにまとめる。`resultInfo.truncated` が true なら同期しない（`plan` も拒否する。100 件を超えるグラフは現状扱えない）
+- [ ] `inspect-knowledge-context`（`action: list`, `isGlobal: true`, `limit: 100`）で global の全 statement を読み、応答の JSON をそのまま `<出力先>/knowledge_snapshot_before.json` に保存する（既存ファイルを上書きしない）。応答は statement 1 件が 1 行で、`plan` が `contextId` ごとにまとめる。`resultInfo.truncated` が true なら同期しない（`plan` も拒否する。100 件を超えるグラフは現状扱えない）
 - [ ] モード3の `check` を台帳に対して、同期の直前にオンラインで回し、`check.json` を作る（`plan` は、カタログを読んでから 24 時間を超えた点検結果では書き込まない）
 - [ ] `knowledge_ledger.py plan --ledger <台帳> --snapshot <before> [--snapshot ...] --check <check.json> --out <plan.json>` で計画を作る
 - [ ] 計画の action ごとに処理する:
   - `create`: `manage-knowledge-context`（`action: create`, `name`, `statements: [{statement}, ...]`, `isGlobal: true`）
   - `update`: `manage-knowledge-context`（`action: update`, `contextId`）。`fields` に応じて `statements` / `name`（`new_name` の値）を渡す。`statements` は全件置換で、statementId は全件振り直される（文面が同じ statement も新しい id になる）。`statements` を省けば文面は保たれる
   - `pull`: 書き込まない。Knowledge 側の編集（`fields`）を台帳に取り込む（write-back で反映）
-  - `blocked`: 書き込まない。点検の error / unknown を直してから次回に回す
+  - `blocked`: 書き込まない。`findings` の理由を直してから次回に回す。点検の error / unknown は参照を直し、`limit_exceeded` は `name` か statement を上限まで縮める（分けられる判断は別の item に分ける）
   - `conflict` / `recreate` / `orphan` / `invalid`: 書き込まない。報告で判断を仰ぐ。Knowledge は同じ name の context を拒否しないので、create や改名で name が既存 context と重なる項目も `conflict` になる。`orphan` の削除は承認後だけ。`invalid` は Knowledge 側の名前か文面が空の context
-- [ ] 書き込みの後にもう一度 `list` して `knowledge_snapshot_after.json` に保存し、`plan --ledger <台帳> --snapshot <after> --check <check.json> --out <plan_after.json> --write-back` で台帳に `context_id` と同期済みの値（`synced_*`）を記録する。このとき create / update した項目が `unchanged` になっていることを確かめる。`pull` で文面を取り込んだ項目は、次回の `plan` の前に `check` をやり直す（文面が変わったので、やり直すまで `blocked` になる）
+- [ ] 書き込みの後に、before と同じ引数（`isGlobal: true`, `limit: 100`, `graphId`）でもう一度 `list` して `knowledge_snapshot_after.json` に保存し、`plan --ledger <台帳> --snapshot <after> --check <check.json> --out <plan_after.json> --write-back` で台帳に `context_id` と同期済みの値（`synced_*`）を記録する。このとき create / update した項目が `unchanged` になっていることを確かめる。`pull` で文面を取り込んだ項目は、次回の `plan` の前に `check` をやり直す（文面が変わったので、やり直すまで `blocked` になる）
 - [ ] 台帳の変更は利用者のリポジトリ側の差分として残す（commit は利用者が判断する）
 
 ## モード3: 点検する（読取専用）
@@ -61,6 +61,7 @@ Tableau Knowledge の Business Preference（BP）を、台帳・同期・点検�
 - [ ] 二重定義を判定する: 各 item の `field_descriptions`（参照先の現在の説明）と statement を突き合わせ、次のどちらかに当たれば `duplicate_definition` として報告する
   - BP が説明の内容（それは何か）を言い換えている → BP から削る
   - 説明が BP の内容（どう使うか）を含んでいる → 説明から削る（その修正は説明の検証の対象）
+- [ ] `inspect-knowledge-context`（`action: suggestions`、`graphId` を明示）でグラフの健全性を読み、報告に添える。`healthScore`、`metrics`（説明と認証のカバレッジ）、`summary.by_type`（`missing_description` / `missing_certification` の件数）を示す。これは Tableau 側の採点で、workbook の埋め込みデータソースも対象に含む。個別の指摘を読むときは `pdsId` か `severity` で絞る
 - [ ] 修正は台帳に反映してからモード2で同期する。点検モード自体は Knowledge にも PDS にも書かない
 
 ## 出力と報告
@@ -71,6 +72,7 @@ Tableau Knowledge の Business Preference（BP）を、台帳・同期・点検�
   2. `conflict` / `recreate` / `orphan`
   3. 二重定義
   4. 書き込んだ件数（create / update）と、それぞれの contextId
+  5. グラフの健全性（`healthScore` と、説明・認証のカバレッジ）。点検モードを回したときだけ書く
 - 取り消しの基準は `knowledge_snapshot_before.json`。create したものは `delete`（承認必須）、update したものは before の name / statements に戻す `update`。
 
 ## 認証 / 依存
