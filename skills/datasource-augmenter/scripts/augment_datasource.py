@@ -16,6 +16,11 @@ is destructive and must be requested explicitly.
 
 usage:
     python augment_datasource.py --spec spec.json --out-dir <dir>
+    # field_properties を含む Overwrite。フラグなしの実行が止まって result.json の
+    # approval.required_hash に出すハッシュを、承認を得た後に渡す
+    python augment_datasource.py --spec spec.json --out-dir <dir> --approve-field-properties <sha256>
+    # out-dir の original.tdsx で元 PDS を巻き戻す
+    python augment_datasource.py --spec spec.json --out-dir <dir> --rollback
 
 Auth: OAuth or PAT (scripts/tableau_auth.py, signed_in_server()). Spec format:
     references/change-set-format.md
@@ -26,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import html
 import json
 import re
@@ -293,6 +299,111 @@ def validate_field_properties(spec: dict) -> list[dict]:
                 f"field_properties[{cap!r}]: aggregation を書くときは "
                 "expected_current.aggregation（棚卸し時点の既定集計）が要る")
     return props
+
+
+def field_properties_approval_hash(spec: dict, props: list[dict]) -> str:
+    """承認の対象（この spec が書き込む内容のすべて）の sha256。
+
+    承認した後に spec が変わったら、別の変更として承認し直させるために使う。
+    書き込みを決めるキーだけを入れる: source_luid / mode / target / datasource.description /
+    connection_credentials.oauth_username / descriptions / calcs / field_properties
+    （field_caption / aggregation / role / expected_current）。報告用の注記（signal・
+    provenance・audits など）は入れない。列の順は問わない（表示名で並べる）。
+    """
+    fp = sorted(
+        ({"field_caption": p.get("field_caption"),
+          "aggregation": p.get("aggregation"),
+          "role": p.get("role"),
+          "expected_current": {"role": (p.get("expected_current") or {}).get("role"),
+                               "aggregation": (p.get("expected_current") or {}).get("aggregation")}}
+         for p in props),
+        key=lambda p: p["field_caption"])
+    descs = sorted(({"field_caption": d.get("field_caption"), "text": d.get("text")}
+                    for d in spec.get("descriptions") or []),
+                   key=lambda d: (str(d["field_caption"]), str(d["text"])))
+    calcs = sorted(({k: c.get(k) for k in ("caption", "formula", "datatype", "role", "type",
+                                           "description")}
+                    for c in spec.get("calcs") or []),
+                   key=lambda c: str(c["caption"]))
+    target = spec.get("target") or {}
+    payload = json.dumps({
+        "source_luid": spec.get("source_luid"),
+        "mode": spec.get("mode", "CreateNew"),
+        "target": {"new_name": target.get("new_name"), "project_id": target.get("project_id")},
+        "datasource_description": (spec.get("datasource") or {}).get("description"),
+        "oauth_username": (spec.get("connection_credentials") or {}).get("oauth_username"),
+        "descriptions": descs,
+        "calcs": calcs,
+        "field_properties": fp,
+    }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def check_field_properties_approval(spec: dict, props: list[dict], mode: str,
+                                    given: str | None) -> dict | None:
+    """承認のハッシュを照合する。止めるべきなら理由を返す（通すなら None）。
+
+    - Overwrite で field_properties を含むのに承認が無い → missing
+    - 承認のハッシュが spec と一致しない → mismatch（モードによらない。承認した後に
+      spec のどこか（field_properties に限らない）が変わった、または別の spec の
+      承認を渡した）
+    - field_properties が無いのに承認を渡した → no_field_properties（取り違え）
+    """
+    required = field_properties_approval_hash(spec, props) if props else None
+    if given is not None:
+        if not props:
+            return {"status": "no_field_properties", "given": given, "required_hash": None}
+        if given.strip().lower() != required:
+            return {"status": "mismatch", "given": given, "required_hash": required}
+        return None
+    if props and mode == "Overwrite":
+        return {"status": "missing", "given": None, "required_hash": required}
+    return None
+
+
+def downstream_usage(server, source_luid: str, captions: list[str]) -> dict:
+    """対象列を使う下流のシート・workbook・ダッシュボードの件数を Metadata API で数える。
+
+    報告用で、書き込みを止めない。読めない・索引に無いときは _note を返す。
+    列は表示名（Metadata API の fields.name）で引く。合計は重複を除いた件数。
+    """
+    try:
+        pubs = graphql(server,
+                       "query($l:String!){publishedDatasources(filter:{luid:$l})"
+                       "{fields{name downstreamSheets{luid workbook{luid}}"
+                       "downstreamWorkbooks{luid} downstreamDashboards{luid}}}}",
+                       {"l": source_luid}).get("publishedDatasources") or []
+    except Exception as e:  # noqa: BLE001  報告用なので止めない
+        return {"source_luid": source_luid,
+                "_note": f"Metadata API で下流を読めなかった: {str(e)[:150]}"}
+    if not pubs or not pubs[0].get("fields"):
+        return {"source_luid": source_luid,
+                "_note": "Metadata API の索引に無い（下流の件数は未確認）"}
+    by_name: dict[str, list] = {}
+    for f in pubs[0]["fields"]:
+        by_name.setdefault(f.get("name"), []).append(f)
+    out: dict = {"source_luid": source_luid, "fields": {}}
+    sheets, wbs, dashes = set(), set(), set()
+    for cap in captions:
+        hits = by_name.get(cap) or []
+        if len(hits) != 1:
+            out["fields"][cap] = {"_note": ("Metadata API に同じ名前の列が無い" if not hits
+                                            else f"同じ名前の列が {len(hits)} 件ある")}
+            continue
+        f = hits[0]
+        s = {x["luid"] for x in f.get("downstreamSheets") or []}
+        w = ({x["luid"] for x in f.get("downstreamWorkbooks") or []}
+             | {(x.get("workbook") or {}).get("luid") for x in f.get("downstreamSheets") or []
+                if (x.get("workbook") or {}).get("luid")})
+        d = {x["luid"] for x in f.get("downstreamDashboards") or []}
+        out["fields"][cap] = {"sheets": len(s), "workbooks": len(w), "dashboards": len(d)}
+        sheets |= s
+        wbs |= w
+        dashes |= d
+    out["total"] = {"sheets": len(sheets), "workbooks": len(wbs), "dashboards": len(dashes)}
+    if any("_note" in v for v in out["fields"].values()):
+        out["_note"] = "一部の列は下流の件数を数えられなかった（total はそれを含まない）"
+    return out
 
 
 def _set_attr(tag: str, key: str, value: str) -> str:
@@ -968,9 +1079,11 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--rollback", action="store_true",
                     help="out-dir の original.tdsx を元 PDS へ Overwrite 再 publish して巻き戻す")
-    ap.add_argument("--approve-field-properties", action="store_true",
-                    help="field_properties を含む Overwrite を許す。対象列と変更内容を"
-                         "ユーザーに示して承認を得た後にだけ付ける")
+    ap.add_argument("--approve-field-properties", metavar="SHA256", default=None,
+                    help="field_properties を含む Overwrite を許す。値は承認した内容の"
+                         "ハッシュ（承認なしで止まったときの result.json の"
+                         " approval.required_hash）。対象列と変更内容をユーザーに示して"
+                         "承認を得た後にだけ付ける。spec と一致しなければ publish 前に止める")
     args = ap.parse_args()
 
     if args.rollback:
@@ -1004,13 +1117,35 @@ def main():
                    "error": str(e)})
         raise SystemExit(2)
     # 既定集計と role は意味が変わる変更で、機械的に正否を証明できない。元 PDS を
-    # 書き換える Overwrite は、承認を得たことを示すフラグが無ければ止める（バッチは
-    # このフラグを渡さないので、自走で書き込まれない）。
-    if props and mode == "Overwrite" and not args.approve_field_properties:
-        out_abort({"mode": mode, "verified": False, "aborted": "field_properties_approval",
-                   "field_properties": props,
-                   "error": "field_properties を含む Overwrite は承認が要る。対象列と変更内容を"
-                            "示して承認を得てから --approve-field-properties を付ける"})
+    # 書き換える Overwrite は、承認した内容のハッシュが無ければ止める（バッチは
+    # このフラグを渡さないので、自走で書き込まれない）。ハッシュが spec と違えば、
+    # 承認の後に spec が変わったので、モードによらず止める。
+    approval = check_field_properties_approval(spec, props, mode,
+                                               args.approve_field_properties)
+    if approval is not None:
+        msg = {
+            "missing": "field_properties を含む Overwrite は承認が要る。対象列・変更内容・"
+                       "下流の件数を示して承認を得てから、--approve-field-properties "
+                       "<approval.required_hash> を付ける",
+            "mismatch": "--approve-field-properties のハッシュが spec と一致しない。承認の後に "
+                        "spec の書き込む内容（field_properties・説明・grain・対象など）が変わった。"
+                        "変更内容を示し直して承認を得る",
+            "no_field_properties": "spec に field_properties が無いのに "
+                                   "--approve-field-properties が渡された。spec の取り違えを確かめる",
+        }[approval["status"]]
+        result = {"mode": mode, "verified": False, "aborted": "field_properties_approval",
+                  "approval": approval, "field_properties": props or None, "error": msg}
+        if props:
+            # 承認を求めるときに示す下流の件数。読めなくても止める理由は変わらない。
+            # 止めるだけの実行なので、ブラウザのサインインは待たない（キャッシュが無ければ _note）
+            try:
+                with signed_in_server(interactive=False) as server:
+                    result["downstream"] = downstream_usage(
+                        server, source_luid, [p["field_caption"] for p in props])
+            except (Exception, SystemExit) as e:  # noqa: BLE001  報告用。サインインの失敗も _note
+                result["downstream"] = {"source_luid": source_luid,
+                                        "_note": f"サインインできず下流を数えなかった: {str(e)[:150]}"}
+        out_abort(result)
         raise SystemExit(2)
     desc_only = (mode == "Overwrite") and not spec.get("calcs") and not props
     # XML diff ゲートを掛ける経路: desc-only Overwrite と、field_properties を含む spec
@@ -1083,6 +1218,11 @@ def main():
                     json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
                 print("RESULT_JSON:", json.dumps(result, ensure_ascii=False))
                 raise SystemExit(2)
+
+        # 対象列を使う下流の件数（報告用。止めない）。元 PDS の下流を publish の前に数える。
+        # CreateNew の draft には下流が無いので、元 PDS の件数（Overwrite したときの影響）を出す。
+        downstream = (downstream_usage(server, source_luid, [p["field_caption"] for p in props])
+                      if props else None)
 
         edited_tdsx = out / "edited.tdsx"
         write_tdsx(src_zip, tds_name, txt, edited_tdsx)
@@ -1208,6 +1348,10 @@ def main():
             "field_properties": property_edits or None,
             # Metadata API から見た反映（索引の遅延に左右されるので verified には含めない）
             "field_properties_graphql": props_graphql or None,
+            # 対象列を使う元 PDS の下流の件数（field_properties があるときだけ。verified に含めない）
+            "downstream": downstream,
+            # 照合した承認のハッシュ（承認付きで実行したときだけ）
+            "approval_hash": args.approve_field_properties if props else None,
             "calc_registered_graphql": calc_seen,
             "coverage": coverage,
             "datasource_description_check": ds_desc_check,

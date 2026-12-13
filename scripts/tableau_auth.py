@@ -452,16 +452,19 @@ def _fetch_user_id(server_url: str, api_version: str, access_token: str) -> str:
 
 
 @contextlib.contextmanager
-def signed_in_server():
+def signed_in_server(interactive: bool = True):
     """Yield a signed-in TSC.Server (`.version`, `.site_id`, `.auth_token` usable).
 
     The mode comes from auth_mode(): see the module docstring.
+    interactive=False never opens a browser: in OAuth mode without a live cached
+    session it raises SystemExit instead (for optional, report-only lookups that
+    must not wait for a person). PAT mode signs in the same way either way.
     """
     if auth_mode() == "pat":
         with _pat_signed_in_server() as server:
             yield server
     else:
-        with _oauth_signed_in_server() as server:
+        with _oauth_signed_in_server(interactive) as server:
             yield server
 
 
@@ -518,7 +521,7 @@ def _pat_signed_in_server():
 
 
 @contextlib.contextmanager
-def _oauth_signed_in_server():
+def _oauth_signed_in_server(interactive: bool = True):
     """OAuth mode: yield a TSC.Server bound to a Tableau Cloud access_token.
 
     Reuses a cached token from the per-user cache (see _cache_path) when one is alive;
@@ -538,6 +541,8 @@ def _oauth_signed_in_server():
         access_token = cached["access_token"]
         user_id = cached["user_id"]
         site_luid = _derive_site_luid(access_token)
+    elif not interactive:
+        raise SystemExit("[auth] no live cached session; browser sign-in skipped (interactive=False)")
     else:
         access_token = _run_oauth_flow(server_url, site_name, port)
         site_luid = _derive_site_luid(access_token)
