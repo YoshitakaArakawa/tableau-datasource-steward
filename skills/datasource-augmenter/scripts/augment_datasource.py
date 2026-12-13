@@ -419,13 +419,19 @@ def write_rollback_meta(out_dir: Path, source_luid: str, description: str | None
 
 
 def has_rollback_backup(out_dir: Path, source_luid: str) -> bool:
-    """out-dir に、この PDS の控え（original.tdsx と rollback.json の対）が既にあるか。
+    """out-dir に、巻き戻し用の控え（original.tdsx）が既にあるか。
 
+    original.tdsx があれば控えとみなす。rollback.json を書かない旧版が作った out-dir は
+    original.tdsx だけを持つ。それも保つ（grain の控えは無いままなので、巻き戻しは
+    grain_source: "current" の警告経路になる）。取り直すと、前回の書き換え後の状態が
+    「編集前」として残ってしまう。
     別の PDS の控えが残っている out-dir は取り違えなので止める。
     """
-    meta_path = out_dir / ROLLBACK_META
-    if not meta_path.exists() or not (out_dir / "original.tdsx").exists():
+    if not (out_dir / "original.tdsx").exists():
         return False
+    meta_path = out_dir / ROLLBACK_META
+    if not meta_path.exists():
+        return True
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("source_luid") != source_luid:
         raise SystemExit(
@@ -542,7 +548,9 @@ def main():
             orig_tdsx = Path(server.datasources.download(
                 source_luid, filepath=str(out / "source_current"), include_extract=True))
             print(f"[rollback] 既存の控え（original.tdsx / {ROLLBACK_META}）を保った")
+            backup_reused = True
         else:
+            backup_reused = False
             orig_tdsx = Path(server.datasources.download(
                 source_luid, filepath=str(out / "original"), include_extract=True))
             # 巻き戻しメタは original.tdsx と対で残す。grain を書き換える前の値を控える。
@@ -680,6 +688,8 @@ def main():
             "published_name": published.name,
             "mode": mode,
             "desc_only": desc_only,
+            # true: 同じ out-dir への再実行。巻き戻しは最初の実行より前の状態まで戻る
+            "rollback_backup_reused": backup_reused,
             "luid_preserved": luid_preserved,
             "preflight": preflight,
             "diff_gate": diff_gate,
