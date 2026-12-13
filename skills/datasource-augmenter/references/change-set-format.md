@@ -72,7 +72,7 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 ## 出力
 
 - Tableau に新規（または上書き）PDS が publish される
-- `<out-dir>/`: `original.tdsx` と `rollback.json`（rollback 用。`rollback.json` は編集前の grain を `description` に控える。grain は .tds に無いため）/ `original.tds` / `edited.tds` / `edited.tdsx` / `verified.tdsx` / `verified.tds` / `result.json`
+- `<out-dir>/`: `original.tdsx` と `rollback.json`（rollback 用。`rollback.json` は編集前の grain を `description` に控える。grain は .tds に無いため。同じ out-dir に再実行しても、この対は最初の実行のものを保ち、その回の編集元は `source_current.tdsx` に取得する。別の PDS の控えがある out-dir は拒否する）/ `original.tds` / `edited.tds` / `edited.tdsx` / `verified.tdsx` / `verified.tds` / `result.json`
 - `result.json` / stdout `RESULT_JSON`:
   - `published_luid` / `published_name` / `mode` / `desc_only`
   - `luid_preserved`: Overwrite で LUID が維持されたか（false なら `verified` も false）
@@ -84,7 +84,7 @@ republish は connection オブジェクトを作り直すため、embed 済み�
     - `calc:<caption>`: caption が一致する `<column>` が `<calculation>` 子を持ち、formula が期待式と一致するか（空白・改行の差は無視）
   - `coverage`（物理列の desc カバレッジ：`regular_columns` / `described` / `undescribed` / `undescribed_columns` / `pseudo_table_fields_excluded`。論理テーブル由来の擬似列は分母から除外済み）
   - `datasource_description_check`（grain の再 query 一致）/ `embed_check`（OAuth 再 embed 指定時のみ。`embed_password_all` が false なら `verified` も false）/ `verified`
-- `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。再 publish の前に Overwrite と同じ preflight をかけ、block なら publish せず `aborted: "preflight"` と exit code 2 を返す（出力に `preflight` を含む）。grain は `rollback.json` の編集前の値に戻す（元が未設定なら消す）。出力は `luid_preserved` / `grain_source` / `grain_restored`。`luid_preserved` か `grain_restored` が false なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
+- `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。再 publish の前に preflight をかけるが、巻き戻しは壊れた状態からの出口なので止めない。block に当たる条件（上流 flow の実行中、資格情報の不足など）は `preflight.warnings` に出して続行する。grain は `rollback.json` の編集前の値に戻す。元が未設定なら description を渡さずに publish し、消えたかどうかを読み直して `grain_restored` に出す。出力は `preflight` / `luid_preserved` / `grain_source` / `grain_restored`。`luid_preserved` か `grain_restored` が false なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
 
 ## hoist 由来 calc の注意
 

@@ -297,14 +297,16 @@ def _rest_get(server, path: str, params: dict | None = None):
 
 
 def preflight_republish(server, source_luid: str, oauth_username: str | None = None,
-                        *, enforce: bool = True) -> dict:
+                        *, enforce: bool = True, check_flows: bool | None = None) -> dict:
     """source PDS を republish してよいかを機械判定する（全モード共通）。
 
-    enforce=True（Overwrite・calc 込み Overwrite・--rollback）: 下記の block 条件で
+    enforce=True（Overwrite・calc 込み Overwrite）: 下記の block 条件で
     ok=False にし、呼び出し側は publish せず中止する。
-    enforce=False（CreateNew）: 接続の確認だけを行い、block 条件は warnings に落とす
-    （ok は常に True）。元 PDS は書き換えないので upstream flow は見ない。draft は
-    資格情報を embed し直さない限りリフレッシュできない、という注意に使う。
+    enforce=False（CreateNew・--rollback）: block 条件は warnings に落とす（ok は常に True）。
+    CreateNew は元 PDS を書き換えないので upstream flow は見ない。draft は資格情報を
+    embed し直さない限りリフレッシュできない、という注意に使う。--rollback は
+    check_flows=True で flow も見るが、巻き戻しは出口なので止めない。
+    check_flows の既定は enforce と同じ。
 
     - connections: embedPassword=true の接続があれば block。republish は connection
       オブジェクトを作り直すため、埋め込み資格情報は失われうる（資格情報を埋めない
@@ -355,7 +357,7 @@ def preflight_republish(server, source_luid: str, oauth_username: str | None = N
             pf["reembed"] = {"oauth_username": oauth_username,
                              "connections": [c["id"] for c in embedded]}
 
-    if not enforce:
+    if not (enforce if check_flows is None else check_flows):
         return pf
 
     try:
@@ -372,9 +374,7 @@ def preflight_republish(server, source_luid: str, oauth_username: str | None = N
                       if r.get("flowId") in flow_luids
                       and r.get("status") in ("InProgress", "Pending", "Queued")]
             if active:
-                pf["ok"] = False
-                pf["blocks"].append(
-                    f"実行中の upstream flow run: {[r.get('id') for r in active]}")
+                _fail(f"実行中の upstream flow run: {[r.get('id') for r in active]}")
             tasks = (_rest_get(server, "tasks/runFlow").get("tasks", {}) or {}).get("task", [])
             next_runs = [t.get("flowRun", {}).get("schedule", {}).get("nextRunAt")
                          for t in tasks
@@ -394,10 +394,18 @@ def preflight_republish(server, source_luid: str, oauth_username: str | None = N
 def _ws(s: str) -> str:
     """空白の連なりを 1 つに畳む。
 
-    XML の属性値は改行がパーサで空白に正規化され、Tableau は改行を &#10; で書き戻す。
-    formula / desc の照合が改行表現の差で落ちないよう、両辺をこれで揃える。
+    desc の照合が改行表現の差で落ちないよう、両辺をこれで揃える。formula には使わない。
     """
     return " ".join((s or "").split())
+
+
+def _formula_norm(s: str | None) -> str:
+    """formula の照合用。改行コード（CRLF / CR / LF）だけを揃え、空白は畳まない。
+
+    formula の改行は意味を持つ（`//` コメントは行末まで）。空白を畳むと、改行が
+    空白に化けて後続の式がコメントに飲まれた .tds も合格になってしまう。
+    """
+    return (s or "").replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def _columns_for(root, field: str) -> list:
@@ -418,7 +426,7 @@ def verify_tds(txt: str, spec: dict) -> dict:
 
     desc: 対象列の直下の <desc> のテキストが期待文を含むこと。別の列に同じ文が
     あっても合格にしない。calc: caption が一致する <column> が <calculation> 子を持ち、
-    その formula が期待式と一致すること（空白は畳んで比較）。
+    その formula が期待式と一致すること（改行コードだけを揃えて比較）。
     """
     checks = {}
     try:
@@ -436,13 +444,14 @@ def verify_tds(txt: str, spec: dict) -> dict:
                         ok = True
         checks[f"desc:{d['field_caption']}"] = ok
     for c in spec.get("calcs", []):
-        want = _ws(c["formula"])
+        want = _formula_norm(c["formula"])
         ok = False
         if root is not None:
             for col in root.iter("column"):
                 if col.get("caption") != c["caption"]:
                     continue
-                if any(_ws(calc.get("formula")) == want for calc in col.findall("calculation")):
+                if any(_formula_norm(calc.get("formula")) == want
+                       for calc in col.findall("calculation")):
                     ok = True
         checks[f"calc:{c['caption']}"] = ok
     return checks
@@ -499,6 +508,22 @@ def write_rollback_meta(out_dir: Path, source_luid: str, description: str | None
         json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def has_rollback_backup(out_dir: Path, source_luid: str) -> bool:
+    """out-dir に、この PDS の控え（original.tdsx と rollback.json の対）が既にあるか。
+
+    別の PDS の控えが残っている out-dir は取り違えなので止める。
+    """
+    meta_path = out_dir / ROLLBACK_META
+    if not meta_path.exists() or not (out_dir / "original.tdsx").exists():
+        return False
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("source_luid") != source_luid:
+        raise SystemExit(
+            f"{out_dir} には別の PDS（{meta.get('source_luid')!r}）の控えがある。"
+            "out-dir を分ける。")
+    return True
+
+
 def rollback_description(out_dir: Path, source_luid: str,
                          current: str | None) -> tuple[str | None, str]:
     """巻き戻しで publish に渡す grain と、その出所を返す。
@@ -525,20 +550,16 @@ def rollback(spec_path: str, out_dir: str) -> None:
         raise SystemExit(f"original.tdsx not found in {out_dir}")
     creds = _oauth_credentials(spec)  # 巻き戻しも republish。embed を同様に保持する
     with signed_in_server() as server:
-        # 巻き戻しも Overwrite の republish なので、同じ preflight で止める。埋め込み
-        # 資格情報を黙って落とすと、巻き戻した PDS の extract が更新できなくなる。
+        # 巻き戻しは壊れた状態からの出口なので、preflight では止めない。同じ判定を
+        # 回し、block に当たる条件（資格情報の不足・実行中の flow）は warnings に出す。
         preflight = preflight_republish(server, spec["source_luid"],
-                                        creds.name if creds else None)
-        if not preflight["ok"]:
-            print("RESULT_JSON:", json.dumps(
-                {"phase": "rollback", "preflight": preflight, "aborted": "preflight"},
-                ensure_ascii=False))
-            raise SystemExit(2)
+                                        creds.name if creds else None,
+                                        enforce=False, check_flows=True)
         src_item = server.datasources.get_by_id(spec["source_luid"])
         item = TSC.DatasourceItem(src_item.project_id)
         item.name = src_item.name
         # grain は publish 時にしか設定できない。編集前の値を渡す。元が未設定なら
-        # 渡さない（Overwrite は description を渡さないと grain を消す）。
+        # 渡さない。消えたかどうかは下の読み直し（grain_restored）で確かめる。
         desc, desc_source = rollback_description(
             Path(out_dir), spec["source_luid"], src_item.description)
         if desc:
@@ -546,7 +567,8 @@ def rollback(spec_path: str, out_dir: str) -> None:
         published = publish_tdsx(server, item, str(orig),
                                  TSC.Server.PublishMode.Overwrite, creds)
         got = server.datasources.get_by_id(published.id).description or None
-        result = {"phase": "rollback", "published_luid": published.id,
+        result = {"phase": "rollback", "preflight": preflight,
+                  "published_luid": published.id,
                   "luid_preserved": published.id == spec["source_luid"],
                   "grain_source": desc_source,
                   "preflight": preflight,
@@ -610,11 +632,19 @@ def main():
             raise SystemExit(2)
 
         # download source（filepath は拡張子抜きで渡す。TSC が正しい拡張子を付ける）
-        orig_tdsx = Path(server.datasources.download(
-            source_luid, filepath=str(out / "original"), include_extract=True))
-        # 巻き戻しメタは original.tdsx と対で残す。grain を書き換える前の値を控える。
         src_item = server.datasources.get_by_id(source_luid)
-        write_rollback_meta(out, source_luid, src_item.description)
+        if has_rollback_backup(out, source_luid):
+            # 同じ out-dir への再実行（resume 等）。控えは最初の実行のものを保つ。
+            # ここで取り直すと、前回の実行が書き換えた後の状態が「編集前」として残り、
+            # 巻き戻しても元に戻らなくなる。今回の編集元は別名で取得する。
+            orig_tdsx = Path(server.datasources.download(
+                source_luid, filepath=str(out / "source_current"), include_extract=True))
+            print(f"[rollback] 既存の控え（original.tdsx / {ROLLBACK_META}）を保った")
+        else:
+            orig_tdsx = Path(server.datasources.download(
+                source_luid, filepath=str(out / "original"), include_extract=True))
+            # 巻き戻しメタは original.tdsx と対で残す。grain を書き換える前の値を控える。
+            write_rollback_meta(out, source_luid, src_item.description)
         tds_name, txt, src_zip = read_tds(orig_tdsx)
         orig_txt = txt  # diff ゲートの比較元。ディスク経由にしない（下記 newline 注記）
         # evidence の .tds は newline='' で無変換書き出し。既定の write_text は Windows で

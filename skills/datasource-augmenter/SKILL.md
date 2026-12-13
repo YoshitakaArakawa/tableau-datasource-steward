@@ -25,7 +25,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - **preflight は全モードで自動実行する**。判定内容は次の 2 つ。
   - 接続: `embedPassword=true` の接続があれば block（republish は connection を作り直し、埋め込み資格情報を失うと extract を更新できない）。例外は spec の `connection_credentials.oauth_username` で OAuth 再 embed を明示した場合で、接続の userName 一致を検証して続行する。
   - upstream flow: 実行中の run があれば block（データ巻き戻り防止）。次回スケジュール実行が近ければ warning。
-  - Overwrite（desc-only・calc 込みとも）と `--rollback` は block で中止する。CreateNew は元 PDS を書き換えないため、接続の判定だけを warnings に出して止めない（draft は資格情報を embed し直さない限りリフレッシュできない）。
+  - Overwrite（desc-only・calc 込みとも）は block で中止する。CreateNew は元 PDS を書き換えないため、接続の判定だけを warnings に出して止めない（draft は資格情報を embed し直さない限りリフレッシュできない）。`--rollback` は壊れた状態からの出口なので止めず、同じ判定の結果を warnings に出して続行する。warnings に資格情報の不足や実行中の flow が出たら、巻き戻しの報告に必ず含める。
 - **desc-only Overwrite（spec に `calcs` が無い Overwrite）は準非破壊**。スクリプトが自動で次の安全装置を適用し、すべて通過したときだけ publish する。per-PDS の人間承認は不要（承認は**バッチ単位で 1 回**、事後報告に集約）。
   - preflight（上記）
   - XML diff ゲート: 編集差分が `<desc>`（と desc を載せるための合成 `<column>` 殻）に限られることを canonical XML 比較で publish 前に機械証明。それ以外の差分が 1 つでもあれば publish せず中止。
@@ -117,6 +117,6 @@ OAuth 2.0 (Authorization Code + PKCE)。プラグイン直下の `${CLAUDE_PLUGI
 
 | スクリプト | 役割 |
 |---|---|
-| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite と `--rollback` は block、CreateNew は warning のみ）、diff ゲートは desc-only Overwrite で自動適用。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
+| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite は block、CreateNew と `--rollback` は warning のみ）、diff ゲートは desc-only Overwrite で自動適用。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
 | `scripts/update_source_column_descs.py` | source 列の Catalog description を in-place 更新。`resolve`（1:1 対応と addressable の解決）/ `apply`（元値を記録して反映・REST 直読 verify）/ `rollback`（元値へ逆適用） |
 | `scripts/cleanup_drafts.py` | CreateNew draft のガード付き削除。result.json の `published_luid` または LUID 指定を入力に、name 接尾辞 ∧ project の両ガードを通過したものだけ削除。既定 dry-run、実削除は `--execute` |
