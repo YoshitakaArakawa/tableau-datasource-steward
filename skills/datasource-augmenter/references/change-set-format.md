@@ -7,10 +7,21 @@ note: describer / prospector が生成し augmenter が消費する契約。spec
 
 `augment_datasource.py --spec <path>` に渡す JSON の全フィールド。
 
+## 目次
+- 1 サイクルの単位
+- トップレベル
+- `datasource.description`（grain）
+- `connection_credentials`（OAuth 再 embed）
+- `descriptions[]`
+- `calcs[]`
+- `field_properties[]`
+- 出力
+- hoist 由来 calc の注意
+
 ## 1 サイクルの単位
 
-(source 1 PDS) + (datasource.description 任意) + (descriptions N 件) + (calcs M 件) → (target PDS 1 個 publish)。
-descriptions / calcs / datasource.description のいずれかが非空なら実行する意味がある。すべて空なら no-op。
+(source 1 PDS) + (datasource.description 任意) + (descriptions N 件) + (calcs M 件 または field_properties K 件) → (target PDS 1 個 publish)。
+descriptions / calcs / field_properties / datasource.description のいずれかが非空なら実行する意味がある。すべて空なら no-op。
 
 ## トップレベル
 
@@ -23,6 +34,7 @@ descriptions / calcs / datasource.description のいずれかが非空なら実�
 | `datasource.description` | no | datasource レベルの説明（grain ステートメント等）。下記参照 |
 | `descriptions` | no | field description の配列（下記） |
 | `calcs` | no | calculated field の配列（下記） |
+| `field_properties` | no | 数値列の既定集計・role の書き換えの配列（下記）。`calcs` と同じ spec には入れない。これを含む spec は desc-only ではなく、Overwrite には `--approve-field-properties` が要る |
 | `connection_credentials.oauth_username` | no | OAuth コネクタの embed 済み資格情報を republish 後も保持するための明示 opt-in。下記参照 |
 
 ## `datasource.description`（grain）
@@ -69,6 +81,39 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 | `type` | no | `quantitative` / `nominal` / `ordinal`。省略時は datatype から導出（数値→quantitative、それ以外→nominal）。`role` を指定しても `type` は role ではなく datatype から決まる |
 | `description` | no | calc 自体の説明文。注入する `<column>` に `<desc>` として付与 |
 
+## `field_properties[]`
+
+数値（integer / real）の物理列の、既定集計か role を書き換える。1 要素につき、`aggregation` か `role` のどちらか一方を指定する。
+
+| フィールド | 必須 | 説明 |
+|---|---|---|
+| `field_caption` | yes | 対象列の display 名。`descriptions[]` と同じ規則で特定する |
+| `aggregation` | どちらか一方 | 新しい既定集計。`Avg` だけ（実物の .tds で綴りを確かめた値に限る） |
+| `role` | どちらか一方 | `dimension` だけ（measure → dimension）。`type` はスクリプトが `ordinal` にする。spec に `type` は書かない |
+| `expected_current.role` | yes | 棚卸し時点の role（`measure` / `dimension`）。現状と違えば書かない |
+| `expected_current.aggregation` | no | 棚卸し時点の既定集計（例 `Sum`）。指定があり、現状と違えば書かない（大文字小文字は無視） |
+| `signal` | no | 根拠となった構造の目印（`nonadditive_sum` / `key_as_measure`）。報告用で、書き込みには使わない |
+
+```json
+{ "field_properties": [
+    { "field_caption": "Discount", "aggregation": "Avg",
+      "expected_current": { "role": "measure", "aggregation": "Sum" },
+      "signal": "nonadditive_sum" },
+    { "field_caption": "Customer Key", "role": "dimension",
+      "expected_current": { "role": "measure", "aggregation": "Sum" },
+      "signal": "key_as_measure" }
+] }
+```
+
+書かないもの（spec の検査か適用の段階でエラーにして止める）:
+
+- calc、数値以外の列、いま measure でない列
+- `Avg` 以外の既定集計、dimension → measure、`type` の指定
+- 同じ列の重複、`calcs` との同居
+- 現状が `expected_current` と違う列（棚卸しの後に誰かが直した列を上書きしないため）
+
+Overwrite は `--approve-field-properties` が無ければ publish せず、`aborted: field_properties_approval` で止まる。CreateNew はフラグ無しで draft を作る。どちらも XML diff ゲートを通す。
+
 ## 出力
 
 - Tableau に新規（または上書き）PDS が publish される
@@ -77,14 +122,17 @@ republish は connection オブジェクトを作り直すため、embed 済み�
   - `published_luid` / `published_name` / `mode` / `desc_only`
   - `luid_preserved`: Overwrite で LUID が維持されたか（false なら `verified` も false）
   - `preflight`: 全モードで非 null。`ok` / `enforced`（Overwrite は true、CreateNew は false）/ `blocks` / `warnings` / `connections`（`embed_password` に埋め込み資格情報を持つ接続 ID）。Overwrite では加えて `upstream_flows` / `next_scheduled_run`、OAuth 再 embed が成立する場合は `reembed`。CreateNew では block 条件が `warnings` に入り、`ok` は常に true
-  - `diff_gate`: desc-only モードの判定内容（他モードは null）
-  - preflight / ゲートで中止した場合は `aborted`（`preflight` / `diff_gate`）に理由が入り exit code 2
+  - `diff_gate`: desc-only モードと、`field_properties` を含む spec の判定内容（他は null）。`ok` / `synthesized_desc_columns` / `synthesized_mismatch`（合成した殻が既定値と違う）/ `property_columns` / `property_mismatch`（指定した列・属性以外が変わった、または値が spec と違う）/ `diff_head`（それ以外の差分の先頭）
+  - `field_properties`: 書き換えた列ごとの編集前の値（`had_column` / `role` / `type` / `aggregation` / `effective_aggregation`）と書いた属性（`set`）。同じ内容を `rollback.json` の `field_properties_before` にも控える
+  - `field_properties_graphql`: Metadata API から見た反映（`role` / `aggregation` / `match`）。索引の遅延に左右されるので `verified` には含めない
+  - 中止した場合は `aborted` に理由が入り exit code 2。値は `preflight` / `diff_gate` / `field_properties`（spec の不正、または現状が `expected_current` と違う。`error` に詳細）/ `field_properties_approval`（承認フラグなしの Overwrite）
   - `roundtrip_checks`（desc・calc の survive。publish 前の編集結果と再 DL した `.tds` の両方に同じ判定をかける）/ `calc_registered_graphql`（GraphQL での calc 登録確認）
     - `desc:<field_caption>`: 対象列（`caption='X'`、無ければ caption の無い `name='[X]'`）の直下の `<desc>` が期待文を含むか。別の列に同じ文があっても合格にしない
+    - `prop:<field_caption>`: 対象列の属性が spec の値（`aggregation`、または `role='dimension'` と `type='ordinal'`）になっているか
     - `calc:<caption>`: caption が一致する `<column>` が `<calculation>` 子を持ち、formula が期待式と一致するか（改行コードの差だけを無視する。空白や改行の有無が違えば不合格）
   - `coverage`（物理列の desc カバレッジ：`regular_columns` / `described` / `undescribed` / `undescribed_columns` / `pseudo_table_fields_excluded`。論理テーブル由来の擬似列は分母から除外済み）
   - `datasource_description_check`（grain の再 query 一致）/ `embed_check`（OAuth 再 embed 指定時のみ。`embed_password_all` が false なら `verified` も false）/ `verified`
-- `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。再 publish の前に preflight をかけるが、巻き戻しは壊れた状態からの出口なので止めない。block に当たる条件（上流 flow の実行中、資格情報の不足など）は `preflight.warnings` に出して続行する。grain は `rollback.json` の編集前の値に戻す。元が未設定なら description を渡さずに publish し、消えたかどうかを読み直して `grain_restored` に出す。出力は `preflight` / `credentials_dropped` / `luid_preserved` / `grain_source` / `grain_restored`。`luid_preserved` か `grain_restored` が false、または `credentials_dropped` が true なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
+- `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。再 publish の前に preflight をかけるが、巻き戻しは壊れた状態からの出口なので止めない。block に当たる条件（上流 flow の実行中、資格情報の不足など）は `preflight.warnings` に出して続行する。grain は `rollback.json` の編集前の値に戻す。元が未設定なら description を渡さずに publish し、消えたかどうかを読み直して `grain_restored` に出す。出力は `preflight` / `credentials_dropped` / `luid_preserved` / `grain_source` / `grain_restored` / `field_properties_restored`（既定集計・role を書き換えていた場合の、戻した先の値。属性そのものは `original.tdsx` で戻る）。`luid_preserved` か `grain_restored` が false、または `credentials_dropped` が true なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
 
 ## hoist 由来 calc の注意
 

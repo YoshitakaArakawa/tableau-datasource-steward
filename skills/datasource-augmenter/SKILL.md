@@ -1,6 +1,6 @@
 ---
 name: datasource-augmenter
-description: Published Data Source のメタデータを書き込む write エンジン。書き込み経路は 2 つ — (1) source 列の Catalog description を REST Update Column で in-place 更新（PDS を作らず全下流に継承）、(2) .tds XML 編集 + republish で field description・grain（datasource 説明）・calculated field を注入。desc のみの Overwrite は preflight + XML diff ゲート付きの準非破壊モードとして自走でき、calc 注入は CreateNew で draft を作る。列の説明を埋めたい、grain を書きたい、calc を PDS に追加・集約したい、draft PDS を掃除したい、書き込みを巻き戻したいときに使う。describer / prospector が出した change-set を反映する最終段。
+description: Published Data Source のメタデータを書き込む write エンジン。書き込み経路は 2 つ — (1) source 列の Catalog description を REST Update Column で in-place 更新（PDS を作らず全下流に継承）、(2) .tds XML 編集 + republish で field description・grain（datasource 説明）・calculated field を注入し、数値列の既定集計と role（measure → dimension）を書き換える。desc のみの Overwrite は preflight + XML diff ゲート付きの準非破壊モードとして自走でき、calc 注入は CreateNew で draft を作り、既定集計・role の書き換えは承認を得てから行う。列の説明を埋めたい、grain を書きたい、calc を PDS に追加・集約したい、率や単価の既定集計を Sum から直したい、ID が measure になっているのを dimension にしたい、draft PDS を掃除したい、書き込みを巻き戻したいときに使う。describer / prospector が出した change-set を反映する最終段。
 ---
 
 # datasource-augmenter
@@ -14,6 +14,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 | source 列の説明（PDS フィールドと 1:1 の実テーブル列） | Catalog in-place（REST Update Column） | `update_source_column_descs.py` | **PDS を作らない・触らない**。全下流 PDS に `descriptionInherited` として継承 |
 | PDS フィールドの description・grain | .tds republish（**desc-only Overwrite**） | `augment_datasource.py` | LUID 維持の準非破壊（ゲート付き、下記） |
 | calculated field の注入 | .tds republish（**CreateNew** → 承認 → promote） | `augment_datasource.py` | 別名 draft PDS を新規作成 |
+| 数値列の既定集計・role（measure → dimension） | .tds republish（**承認付き Overwrite**） | `augment_datasource.py` | LUID 維持。既存シートの表示は変わらない。新しく列を置いたときの集計と、エージェントが読む既定集計・role が変わる |
 
 経路選択の根拠となる制約:
 - PDS フィールドの description スロット（`.tds` の `<desc>`）を直接書く API は無い。republish が唯一の経路で、extract を参照する PDS は **.tdsx（extract 込み）往復が必須**（定義のみの publish はサーバーが拒否する）。
@@ -30,6 +31,12 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
   - preflight（上記）
   - XML diff ゲート: 編集差分が `<desc>`（と desc を載せるための合成 `<column>` 殻）に限られることを canonical XML 比較で publish 前に機械証明。合成した殻は別に確かめる: datasource 直下にあり、caption が表示名を書き換えず、属性が元の型とその既定の role / type（date / datetime は `dimension` / `ordinal`）に一致すること。違えば結果の `diff_gate.synthesized_mismatch` に理由が出る。それ以外の差分が 1 つでもあれば publish せず中止。
   - LUID 検証: Overwrite は「名前 + プロジェクト」一致で LUID を保持する。別 LUID になったら失敗として扱う（`luid_preserved`）。
+- **既定集計・role の書き換え（spec の `field_properties`）は、PDS ごとの承認が要る**。意味が変わる変更で、正否を機械的に証明できないため。
+  - 書けるのは 2 つだけ: 既定集計を `Avg` にする、measure を dimension にする。対象は数値（integer / real）の物理列。calc・hide・rename・型の変更は書かない。
+  - Overwrite の前に、対象列・現在値・変更後の値・根拠（監査の目印）を示して承認を得る。承認を得たら `--approve-field-properties` を付けて実行する。付けなければスクリプトは `aborted: field_properties_approval` で止まる（バッチはこのフラグを渡さない）。
+  - 承認を求めるときに伝えること: 既存の workbook のシートは変わらない（pill が集計を持つため）。変わるのは、新しく列を置いたときの集計と、エージェントが読む既定集計・role。名前の規則による目印は誤検出を含む（率に見えて金額の列を `Avg` にすると答えを誤らせる）。集計済みの extract（表示中のディメンションで集計したもの）では既定集計を変えない。
+  - 安全装置: spec の `expected_current`（棚卸し時点の role / 既定集計）が現状と違えば書かない。XML diff ゲートは、`<desc>` に加えて「指定した列の、指定した属性」の変更だけを許す（違えば `diff_gate.property_mismatch`）。
+  - CreateNew は承認なしで draft を作れる。ただし下流 workbook は draft を見ないので、効果の確認にしか使えない。
 - **CreateNew は calc 注入の既定**。別名 draft（例 `…__augmented`）を作り、元を壊さない。本番への反映（promote / calc 込み Overwrite）は**明示要求 + 下流影響の提示 + ユーザー承認**がそろったときのみ。
 - **grain は publish 時にしか設定できない**。Overwrite で spec に `datasource.description` が無ければ既存 grain を読んで引き継ぐ（消さない）。
 - **OAuth コネクタ（BigQuery / Google Drive 等）の republish は embed 済み資格情報を失う**。spec の `connection_credentials.oauth_username` を指定すると、publish 時に実行ユーザーの Saved Credential を embed し直し（生トークンは API に流れない）、publish 後に `embed_check` で維持を検証して `verified` の合否に含める。前提・制約は [references/change-set-format.md](references/change-set-format.md) を参照。
@@ -43,13 +50,14 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - field description の注入・更新（通常列・calc 列とも。republish 経路）
 - datasource レベルの description（grain）の設定
 - calculated field の注入（caption / formula / datatype / role、任意で description）
+- 数値の物理列の既定集計（`Avg`）と role（measure → dimension）の書き換え（承認付き）
 - 編集後の round-trip 検証（再 DL・GraphQL 登録確認・desc カバレッジ・grain 一致・LUID 維持）
 - draft PDS のガード付き削除（dry-run 既定）
 
 含まない:
 - 既存 calc / 列の削除、列の rename / hide / cast（将来拡張）
 - formula の推論・naming 規約の自動生成（caller が change-set で明示提供）
-- default aggregation / folder 構成
+- calc の既定集計・role、dimension → measure、`Avg` 以外の既定集計、folder 構成
 - workbook 側の編集
 
 ## 入力（change-set spec）
@@ -78,9 +86,9 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - [ ] `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/tableau_auth.py status` で cached session を確認（`no cached session` なら先にサインインを依頼。ブラウザ待ちのハングを防ぐ）
 - [ ] spec を読み、経路を判定：source 列の説明だけなら in-place、それ以外は republish
 - [ ] （source 列経路）`resolve` で 1:1 対応と addressable を確認 → `apply`。verify は REST 直読で即時確定
-- [ ] （republish 経路）spec の `mode`・`source_luid`・`target.new_name`（CreateNew 時必須）を検証。**calc を含む Overwrite だけ**は下流影響を提示し承認を取得
+- [ ] （republish 経路）spec の `mode`・`source_luid`・`target.new_name`（CreateNew 時必須）を検証。**calc を含む Overwrite**は下流影響を提示し承認を取得。**`field_properties` を含む Overwrite**は対象列と変更内容を提示して承認を取得し、`--approve-field-properties` を付ける
 - [ ] `augment_datasource.py` を実行（preflight → download → 編集 → diff ゲート（desc-only 時）→ publish → 再 DL 検証）。CreateNew では `preflight.warnings` を事後報告に含める
-- [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認
+- [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認。`field_properties` を書いたときは `field_properties`（編集前の値）と `field_properties_graphql` も報告に含める
 - [ ] 検証 NG なら out-dir の `edited.tds` / `verified.tds` を読み、原因（caption 不一致・formula 構文・survive せず）を切り分け。必要なら `--rollback` で巻き戻す
 
 スクリプトは編集前の `original.tdsx` と `rollback.json`（編集前の grain）を必ず保存する（rollback 用）。
@@ -99,6 +107,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 
 - 検証の失敗は握り潰さず result に出す。
 - desc・calc の survive は再 DL した `.tds` の round-trip が正。照合は列単位で行う（desc は対象列の `<desc>`、calc は caption 一致の列の `<calculation>` formula）。GraphQL（calc 登録・coverage）はカタログのインデックス依存で 1 テンポ遅れることがあり、`verified` の合否には含めない。MCP `get-datasource-metadata` も calc を formula / description 付きで列挙するが、同じくインデックス反映後に見えるため即時検証には使わない。
+- 既定集計・role の survive も `.tds` の round-trip が正（`roundtrip_checks` の `prop:<field_caption>`）。`field_properties_graphql` は Metadata API から見た反映で、索引の遅延に左右されるため `verified` には含めない（実測では publish の約 30 秒後に反映）。VizQL Data Service は利用上限があるので検証に使わない。
 - **grain（datasource.description）は `.tds` に乗らない**カタログ属性。publish 後に `datasources.get_by_id(luid).description` を再 query して一致を検証する（`datasource_description_check`）。
 - **カバレッジ**: GraphQL は論理テーブル自体を ColumnField として数える（名前が upstream テーブル名と一致し upstream 列を持たない擬似列）。coverage は擬似列を分母から除外し、除外分を `pseudo_table_fields_excluded` に出す。coverage は情報提供で `verified` の合否には含めない（部分整備は正当なユースケース）。
 - source 列経路の verify は REST 直読で即時確定する。Catalog / MCP（`descriptionInherited`）への露出はインデックス反映後（目安 15〜60 秒）。
@@ -117,6 +126,6 @@ OAuth 2.0 (Authorization Code + PKCE)。プラグイン直下の `${CLAUDE_PLUGI
 
 | スクリプト | 役割 |
 |---|---|
-| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite は block、CreateNew と `--rollback` は warning のみ）、diff ゲートは desc-only Overwrite で自動適用。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
+| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入、既定集計・role の書き換え）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite は block、CreateNew と `--rollback` は warning のみ）、diff ゲートは desc-only Overwrite と `field_properties` を含む spec で自動適用。`field_properties` を含む Overwrite は `--approve-field-properties` が要る。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
 | `scripts/update_source_column_descs.py` | source 列の Catalog description を in-place 更新。`resolve`（1:1 対応と addressable の解決）/ `apply`（元値を記録して反映・REST 直読 verify）/ `rollback`（元値へ逆適用） |
 | `scripts/cleanup_drafts.py` | CreateNew draft のガード付き削除。result.json の `published_luid` または LUID 指定を入力に、name 接尾辞 ∧ project の両ガードを通過したものだけ削除。既定 dry-run、実削除は `--execute` |
