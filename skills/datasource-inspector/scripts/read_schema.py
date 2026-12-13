@@ -48,14 +48,15 @@ Q = """
 query($l:String!){
   publishedDatasources(filter:{luid:$l}){
     name luid description
+    isCertified hasActiveWarning hasExtracts extractLastRefreshTime
     upstreamTables{ name }
     fields{
-      name __typename description isHidden
+      name __typename description isHidden folderName
       ... on ColumnField{
-        dataType role
+        dataType role aggregation
         upstreamColumns{ luid table{ __typename name ... on DatabaseTable { luid } } }
       }
-      ... on CalculatedField{ formula dataType role }
+      ... on CalculatedField{ formula dataType role aggregation }
     }
   }
 }
@@ -78,6 +79,82 @@ def classify_skip(field: dict) -> str | None:
         if _ALIAS_FORMULA.match(formula):
             return f"単純エイリアス calc（formula={formula.strip()!r}。派生元の列で説明すべき）"
     return None
+
+
+# --- 構造の目印（structure_signals） -------------------------------------------
+# 名前・型・role・既定集計から機械的に拾える「構造を見直す候補」。判定はしない。
+# 末尾が ID / key を示す語（order_id, Customer Key, userId, 顧客ID 等）
+_KEY_NAME_CAMEL = re.compile(r"[a-z0-9]I[Dd]$|[^\x00-\x7f]ID$")
+_KEY_NAME_WORD = re.compile(r"(?:^|[\s_\-])(?:id|key|sk|pk|fk|guid|uuid|luid)$", re.I)
+# 日付・時刻を示す名前
+_DATE_NAME = re.compile(
+    r"(?:date|time|timestamp|(?:^|[\s_\-])(?:at|on|day|month|year)$|日付|日時|年月|時刻)", re.I)
+# 合計に意味が無い measure を示す名前（率・単価・平均）
+_NONADDITIVE_NAME = re.compile(
+    r"(?:rate|ratio|percent|pct|%|avg|average|mean|median|price|率|割合|単価|平均)", re.I)
+# データベースの列名そのままの snake_case
+_SNAKE_NAME = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
+
+
+def _is_key_name(name: str) -> bool:
+    return bool(_KEY_NAME_WORD.search(name) or _KEY_NAME_CAMEL.search(name))
+
+
+def _norm_name(name: str) -> str:
+    return re.sub(r"[\s_\-]+", "", name).casefold()
+
+
+def _norm_formula(formula: str) -> str:
+    return re.sub(r"\s+", "", formula).casefold()
+
+
+def structure_signals(fields: list[dict]) -> list[dict]:
+    """構造を見直す候補を、理由付きで列挙する。判定はしない。
+
+    対象は consumer に見えるフィールド（hidden を除く）。名前の規則による目印なので
+    誤検出を含む。採否はサンプル値と文脈を見られる側が決める。
+    """
+    visible = [f for f in fields if not f.get("isHidden")]
+    out: list[dict] = []
+
+    by_name: dict[str, list[str]] = {}
+    for f in visible:
+        by_name.setdefault(_norm_name(f["name"]), []).append(f["name"])
+    for names in by_name.values():
+        if len(names) > 1:
+            out.append({"signal": "duplicate_name", "fields": sorted(names),
+                        "reason": "大文字小文字・空白・区切り記号を除くと同名"})
+
+    by_formula: dict[str, list[str]] = {}
+    for f in visible:
+        if f.get("formula"):
+            by_formula.setdefault(_norm_formula(f["formula"]), []).append(f["name"])
+    for names in by_formula.values():
+        if len(names) > 1:
+            out.append({"signal": "duplicate_formula", "fields": sorted(names),
+                        "reason": "空白と大文字小文字を除くと formula が同一"})
+
+    for f in visible:
+        name, role = f["name"], (f.get("role") or "").upper()
+        dtype = (f.get("dataType") or "").upper()
+        agg = (f.get("aggregation") or "").casefold()
+        if _is_key_name(name):
+            if role == "MEASURE":
+                out.append({"signal": "key_as_measure", "fields": [name],
+                            "reason": f"ID / key らしい名前が measure（既定集計 {f.get('aggregation')!r}）"})
+            else:
+                out.append({"signal": "key_visible", "fields": [name],
+                            "reason": "ID / key らしい名前が表示されている"})
+        if dtype == "STRING" and _DATE_NAME.search(name):
+            out.append({"signal": "date_as_string", "fields": [name],
+                        "reason": "日付・時刻らしい名前が文字列型"})
+        if role == "MEASURE" and agg == "sum" and _NONADDITIVE_NAME.search(name):
+            out.append({"signal": "nonadditive_sum", "fields": [name],
+                        "reason": "率・単価・平均らしい名前の既定集計が Sum"})
+        if _SNAKE_NAME.match(name):
+            out.append({"signal": "technical_name", "fields": [name],
+                        "reason": "データベースの列名そのままの snake_case"})
+    return out
 
 
 def main():
@@ -109,6 +186,8 @@ def main():
                                     "reason": skip})
         entry = {"name": f["name"], "dataType": f.get("dataType"),
                  "role": f.get("role"), "isHidden": f.get("isHidden"),
+                 "aggregation": f.get("aggregation"),
+                 "folderName": f.get("folderName") or None,
                  "description": f.get("description") or None}
         if f["__typename"] == "CalculatedField":
             calcs.append({**entry, "formula": f.get("formula")})
@@ -136,6 +215,14 @@ def main():
         "pseudo_table_fields_excluded": pseudo,
         "skip_candidates": skip_candidates,
         "gap": gap,
+        # 信頼の目印（事実のみ）。認証・品質警告・extract の鮮度
+        "trust": {
+            "is_certified": ds.get("isCertified"),
+            "has_active_warning": ds.get("hasActiveWarning"),
+            "has_extracts": ds.get("hasExtracts"),
+            "extract_last_refresh_time": ds.get("extractLastRefreshTime"),
+        },
+        "structure_signals": structure_signals(columns + calcs),
     }
     if args.out:
         p = Path(args.out)
@@ -144,6 +231,8 @@ def main():
     summary = {k: out[k] for k in ("pds_name", "column_count", "calc_count")}
     summary["undescribed"] = (len(gap["undescribed_columns"]), len(gap["undescribed_calcs"]))
     summary["grain_missing"] = gap["grain_missing"]
+    summary["structure_signals"] = len(out["structure_signals"])
+    summary["is_certified"] = out["trust"]["is_certified"]
     print("RESULT_JSON:", json.dumps(summary, ensure_ascii=False))
 
 

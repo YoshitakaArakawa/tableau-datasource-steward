@@ -1,6 +1,6 @@
 ---
 name: datasource-inspector
-description: Published Data Source のスキーマとメタデータを読み取り、整備状況（説明あり/なしの列、role、既存 calculated field、grain）を把握する読取専用 Skill。Metadata API (GraphQL) 1 クエリで列・calc・grain を一括棚卸しし、論理テーブル由来の擬似列の除外と説明対象外（hidden・定数 calc 等）の skip 候補分類まで行う。データソースの現状を棚卸ししたい、どの列に説明が無いか調べたい、calc を追加する前に既存定義を確認したいときに使う。出力は describer / augmenter の入力になる。
+description: Published Data Source のスキーマとメタデータを読み取り、整備状況（説明あり/なしの列、role、既存 calculated field、grain）を把握する読取専用 Skill。Metadata API (GraphQL) 1 クエリで列・calc・grain を一括棚卸しし、論理テーブル由来の擬似列の除外と説明対象外（hidden・定数 calc 等）の skip 候補分類まで行う。あわせて、構造を見直す候補（表示されたままの ID・重複名・型や既定集計の不整合）と、認証・品質警告・extract の鮮度も拾う。データソースの現状を棚卸ししたい、どの列に説明が無いか調べたい、calc を追加する前に既存定義を確認したい、フィールドの名前・型・既定集計に問題が無いか、認証済みかを調べたいときに使う。出力は describer / augmenter の入力になる。
 ---
 
 # datasource-inspector
@@ -9,7 +9,7 @@ description: Published Data Source のスキーマとメタデータを読み取
 
 ## 読取経路
 
-- **主経路は Metadata API (GraphQL)**。`read_schema.py` が列（name / dataType / role / isHidden / description / upstream 1:1）・既存 calc（formula / description）・grain（datasource description）を 1 クエリで返す。バッチで安定し、per-PDS の往復が無い。
+- **主経路は Metadata API (GraphQL)**。`read_schema.py` が列（name / dataType / role / 既定集計 / フォルダ / isHidden / description / upstream 1:1）・既存 calc（formula / description）・grain（datasource description）・信頼の目印（認証・品質警告・extract）を 1 クエリで返す。バッチで安定し、per-PDS の往復が無い。
 - **MCP `get-datasource-metadata` は補完**。GraphQL に無い属性が必要なときだけ呼ぶ。並列呼び出しで断続的に 401 を返すことがあるため、バッチの主経路にしない。
 - GraphQL は論理テーブル自体を ColumnField として数える（名前が upstream テーブル名と一致し upstream 列を持たない擬似列）。`read_schema.py` が除外して `pseudo_table_fields_excluded` に記録する。
 
@@ -21,17 +21,32 @@ description: Published Data Source のスキーマとメタデータを読み取
 - [ ] `read_schema.py --pds-luid <luid> --out schema.json` を実行
 - [ ] 棚卸しレポートを書く：grain の現在値、説明あり/なしの列（既存 desc は**全文**）、role、既存 calc 一覧、skip 候補
 - [ ] メタデータ欠落（`gap`: description 未設定の列・calc、grain 未設定）を明示
+- [ ] `structure_signals[]` を目印の種類ごとに件数と該当フィールドで示し、`trust`（認証・品質警告・extract の最終更新）を添える
 
 ## 出力
 
 `read_schema.py` の `schema.json` に以下が含まれる:
 
 - **`datasource_description`（grain）の現在値**（None/空 = 未設定）
-- `columns[]`：name / dataType / role / isHidden / **description（全文）** / upstream_1to1（source 列経路が使えるかの目印）
-- `calcs[]`：name / formula / **description（全文）**
+- `columns[]`：name / dataType / role / aggregation（既定集計）/ folderName / isHidden / **description（全文）** / upstream_1to1（source 列経路が使えるかの目印）
+- `calcs[]`：name / formula / aggregation / folderName / **description（全文）**
+- `trust`：`is_certified` / `has_active_warning` / `has_extracts` / `extract_last_refresh_time`
+- `structure_signals[]`：構造を見直す**候補**（下表）。各要素は `signal` / `fields[]` / `reason`。対象は hidden でないフィールド
 - `pseudo_table_fields_excluded[]`：分母から除外した論理テーブル擬似列
 - `skip_candidates[]`：説明対象外の**候補**（hidden フィールド・定数 calc・単純エイリアス calc）。理由付き。採否は describer / ユーザーが判断する
 - `gap`：description 未設定の列・calc（skip 候補は除く）、grain 未設定
+
+| `signal` | 拾う条件 |
+|---|---|
+| `key_visible` | ID / key らしい名前（`order_id`、`Customer Key`、`顧客ID` 等）が表示されている |
+| `key_as_measure` | ID / key らしい名前が measure になっている |
+| `date_as_string` | 日付・時刻らしい名前が文字列型 |
+| `nonadditive_sum` | 率・単価・平均らしい名前の既定集計が Sum |
+| `technical_name` | データベースの列名そのままの snake_case |
+| `duplicate_name` | 大文字小文字・空白・区切り記号を除くと同名のフィールドがある |
+| `duplicate_formula` | 空白と大文字小文字を除くと formula が同一の calc がある |
+
+`structure_signals[]` は名前の規則による目印で、誤検出を含む。inspector は拾うだけで、直すべきかは判定しない。
 
 既存 desc・grain を**全文**で出すのは、`datasource-describer` が「未設定を埋める」だけでなく「**既存 desc が現データに対して適切か検証する**」ためにも本レポートを使うため。inspector は事実（現在値）を提示するだけで、内容の妥当性判定はしない（判定は describer）。READ 層に推論を持ち込まない。
 
@@ -48,4 +63,4 @@ description: Published Data Source のスキーマとメタデータを読み取
 
 | スクリプト | 役割 |
 |---|---|
-| `scripts/read_schema.py` | Metadata API 1 クエリで列・既存 calc・grain を棚卸しし、擬似列の除外と skip 候補の分類まで行って `schema.json` に出力 |
+| `scripts/read_schema.py` | Metadata API 1 クエリで列・既存 calc・grain・信頼の目印を棚卸しし、擬似列の除外、skip 候補の分類、構造の目印の列挙まで行って `schema.json` に出力 |

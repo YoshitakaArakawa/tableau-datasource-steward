@@ -1,6 +1,6 @@
 ---
 name: datasource-describer
-description: Published Data Source の列・calculated field・datasource 自体（grain）の説明文（description）の草案を作り、datasource-augmenter 用の change-set に整える Skill。列名・型・サンプル値・formula・WB 側 description を手がかりに未設定の説明を埋め、各説明に出所（extracted / inferred）と衝突フラグを付ける。各文を「それは何か（説明）/ どう使うか（Business Preference 候補）/ 構造（calc）」に振り分け、使い方は説明に書かない。加えて inspector が拾った既存 desc・grain を検証し（valid / stale / off_format / misplaced / unverifiable）、データとの乖離・grain フォーマット不適合・使い方の混入は修正草案にする。列の説明を埋めたい・データ辞書を整備したい・grain を記述したい・寄せた calc に説明を付けたい・既存の説明が古くないか点検したい・説明に紛れた使い方を切り分けたいときに使う。注入そのものは augmenter が行う。
+description: Published Data Source の列・calculated field・datasource 自体（grain）の説明文（description）の草案を作り、datasource-augmenter 用の change-set に整える Skill。列名・型・サンプル値・formula・WB 側 description を手がかりに未設定の説明を埋め、各説明に出所（extracted / inferred）と衝突フラグを付ける。各文を「それは何か（説明）/ どう使うか（Business Preference 候補）/ 構造（calc）」に振り分け、使い方は説明に書かない。加えて inspector が拾った既存 desc・grain を検証し（valid / stale / off_format / misplaced / unverifiable）、データとの乖離・grain フォーマット不適合・使い方の混入は修正草案にする。inspector が拾った構造の目印（露出した ID・紛らわしい名前・型や既定集計の不整合）も判定し、hide・rename・role や既定集計の見直しを指摘として出す。列の説明を埋めたい・データ辞書を整備したい・grain を記述したい・寄せた calc に説明を付けたい・既存の説明が古くないか点検したい・説明に紛れた使い方を切り分けたい・フィールドの名前や hide、既定集計を見直したいときに使う。注入そのものは augmenter が行う。
 ---
 
 # datasource-describer
@@ -11,6 +11,7 @@ PDS の列・calc・datasource 自体（grain）の description 草案を作り�
 2. **grain を書く**: datasource が「何の 1 行か」のステートメント草案を作る
 3. **既存を検証する**: inspector が拾った既存 desc・grain が現在のデータに対して適切かを判定し、乖離は修正草案にする
 4. **置き場所を振り分ける**: 草案・既存 desc の各文を [references/placement-rules.md](references/placement-rules.md) で振り分ける。説明に残すのは「それは何か」だけで、使い方は `bp_candidates[]`、1つの PDS 内で式にできる比べ方は `structure_findings[]` に出す
+5. **構造の目印を判定する**: inspector の `structure_signals[]`（名前・型・role・既定集計の機械的な目印）をサンプル値と文脈で確かめ、直すべきものだけを `structure_findings[]` に出す。説明で補わない
 
 **最優先の規範（振り分けの判定）**: その文は、問う人・問い・場面が変わっても真か。真なら説明に書き、変わりうるなら BP 候補に回す。説明は BP・グラフ・スキルを参照しない。同じ語を説明と BP の両方で定義しない。
 
@@ -69,6 +70,23 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
 - [ ] `stale` / `off_format` / `misplaced` は、判断を orchestrator 報告でユーザー確認に回す。承認された `revised_text` だけを、承認後に `descriptions[]`（grain は `datasource.description`）へ移す
 - [ ] 修正草案で既存の文から `context` の文を消すときは、verdict に関係なく、行き先（`bp_candidates[]` の `name`）を audit の `moved_to` に記録する（grain の既定の日付は `off_format` になるが、同じく記録する）。報告では「消す文」と「行き先の BP 候補」を並べて示し、使い方が説明からも BP からも消えるのを防ぐ。BP の登録は本 Skill の範囲外
 - [ ] コスト管理は「サンプル値の使い方」に従う（行レベル取得を避ける）
+
+## ワークフロー（構造の目印の判定）
+
+構造の問題（紛らわしい名前、露出した join key、誤った role・型・既定集計）は、説明文では直らない。エージェントは名前・role・型・既定集計・hidden をそのまま読むため、構造で直すべきものを説明で補うと誤読が残る。
+
+進捗:
+- [ ] inspector の `structure_signals[]` を1件ずつ確かめる。目印は名前の規則によるので、誤検出は捨てる
+- [ ] 確かめ方は目印ごとに決める：
+  - `key_visible` → 業務で使う番号（注文番号・社員番号）か、結合のためだけの内部キーかを、説明・サンプル値・同居する列から判断する。内部キーだけを `hide_candidate` にする
+  - `key_as_measure` → 合計や平均に意味があるかを判断する。無ければ `role_mismatch`
+  - `date_as_string` → `query-datasource` の distinct 上位で、値が日付の書式かを確かめる。日付なら `type_mismatch`
+  - `nonadditive_sum` → 率・単価・平均であることを説明・formula・値域から確かめる。そうなら `default_aggregation_mismatch`
+  - `technical_name` / `duplicate_name` → 業務語彙の名前を起こせるか、同名の2つが別物かを判断する。直すべきなら `rename_candidate`
+  - `duplicate_formula` → 同じ calc が2つあるだけなら `duplicate_calc`
+- [ ] 各 finding に、根拠（`evidence`）と直し方（`suggested_change`）を付ける。判断がサンプル値や列名からの推論なら `source: inferred`
+- [ ] 加算できない measure は、`default_aggregation_mismatch` を出したうえで、その性質を説明にも書く（品質規範）
+- [ ] `structure_findings[]` は書き込まない。`descriptions[]` に混ぜず、orchestrator 報告でユーザーに渡す。rename・hide・role や型の変更は下流 workbook の参照を壊しうるため、適用は人が判断する
 
 ## カバレッジ（取りこぼしを防ぐ）
 
@@ -129,10 +147,31 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
     { "field_caption": "Profit", "type": "calc_candidate",
       "previous_text": "利益。比べるときは売上で割った利益率で見る。",
       "suggested_formula": "SUM([Profit]) / SUM([Sales])",
-      "reason": "1つの PDS 内で式にできる比べ方（calc 注入の候補）" }
+      "reason": "1つの PDS 内で式にできる比べ方（calc 注入の候補）" },
+    { "field_caption": "customer_sk", "type": "hide_candidate", "signal": "key_visible",
+      "evidence": "値は連番の整数。`Customer ID` が業務上の顧客番号として別にある",
+      "suggested_change": "hide する",
+      "reason": "結合のためだけの内部キー", "source": "inferred" },
+    { "field_caption": "Discount Rate", "type": "default_aggregation_mismatch",
+      "signal": "nonadditive_sum",
+      "evidence": "値域は 0〜0.8。既定集計は Sum",
+      "suggested_change": "既定集計を Average にする",
+      "reason": "率のため合計に意味はない", "source": "inferred" }
   ]
 }
 ```
+
+`structure_findings[]` の `type` は次の7つ。`calc_candidate` は説明の文から切り出したもので、残りは inspector の目印を判定したもの（元の目印を `signal` に残す）。
+
+| `type` | 直し方 |
+|---|---|
+| `calc_candidate` | 式を calc として PDS に持つ |
+| `hide_candidate` | フィールドを hide する |
+| `role_mismatch` | measure / dimension を入れ替える |
+| `type_mismatch` | データ型を直す（文字列の日付を date 型に、等） |
+| `default_aggregation_mismatch` | 既定集計を直す |
+| `rename_candidate` | 業務語彙の一意な名前に変える |
+| `duplicate_calc` | 重複する calc を1つにする |
 
 `bp_candidates[]` の各要素は Business Preference 台帳の item と同じ形（`kind` / `name` / `statement` / `translation` / `rationale`）に揃え、出所を `origin` に残す。`name` は台帳の照合キーなので、1つのデータソースに限った判断なら末尾に必ず `(<データソース名>)` を付ける。`statement` は英語で書き、データソース名・フィールド名は正確な名前をバッククォートで囲む。
 
