@@ -16,7 +16,7 @@ spec や result.json（書いたつもりの記録）ではなく、**ライブ�
 - 冒頭に「重点レビュー」トリアージ（conflict > 低 confidence > 説明なし > grain 欠落）。
   何を見るべきかをレポート自身が提示する
 - 左サイドバーの固定目次（project 別・状態ドット付き・スクロール追従ハイライト）
-- 各 PDS タイトルから Tableau Web UI の実ページへ遷移（REST の webpageUrl）
+- 各 PDS タイトルから Tableau Web UI の実ページへ遷移（Metadata API の vizportalUrlId と SITE_NAME から組み立てる）
 - `--spec-dir` を渡すと change-set spec を join し、説明の出所
   （extracted / inferred / 既存）・confidence・conflict をフィールド単位で表示する。
   ライブカタログは出所を保存しないため、この情報は spec がある場合のみ出せる

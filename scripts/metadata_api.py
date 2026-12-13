@@ -11,7 +11,7 @@
 Tableau MCP は Metadata API をほぼ非対応のため、lineage 系（下流 workbook 列挙・
 workbook 埋め込み calc の取得）は本モジュールで自前に GraphQL を叩く。
 
-PAT でサインイン済みの TSC Server から auth token を取り出し、
+OAuth でサインイン済み（tableau_auth.signed_in_server()）の TSC Server から auth token を取り出し、
 POST {SERVER}/api/metadata/graphql を呼ぶ。
 
 Usage:

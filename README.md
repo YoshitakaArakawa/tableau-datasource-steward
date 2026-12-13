@@ -87,7 +87,11 @@ draft には `…__augmented` / `…__rewired` のような接尾辞を付け、
 
 - Claude Code
 - [uv](https://docs.astral.sh/uv/)（Python 3.10 以上）。同梱スクリプトは `uv run` で実行し、依存（`tableauserverclient` / `python-dotenv` / `requests`）は各スクリプト冒頭の inline metadata から自動で入ります
-- Tableau Server / Tableau Cloud のサイト。メタデータ整備（Catalog への書き込み・説明継承）には Data Management (Catalog) の有効化が必要です
+- Tableau Server / Tableau Cloud のサイトで、Metadata API が使えること。整備の起点になる読取（inspector など）が Metadata API を使うので、実質すべての Skill の前提です
+  - Tableau Cloud: Metadata API 自体に Data Management が要ります（Tableau Cloud 2026 年 10 月リリース以降。それ以前から Data Management なしで使っているサイトは 2027 年 6 月まで継続可）。したがって Cloud では Data Management が全体の前提です
+  - Tableau Server: Metadata API に Data Management は不要です。ただしサーバー管理者が `tsm maintenance metadata-services enable` で有効化しておく必要があります
+  - source 列の説明の書き込み（REST の Update Column）は、Cloud / Server とも Data Management が必要です
+  - 出典: [Metadata API の開始方法](https://help.tableau.com/current/api/metadata_api/en-us/docs/meta_api_start.html)、[REST API の Metadata メソッド](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_metadata.htm)（20261213 確認）
 
 ### 1. プラグインを入れる
 
@@ -115,7 +119,7 @@ work/
 
 ### 3. サインインを確かめる
 
-認証は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインで、静的トークンを持ちません。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
+認証は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインで、静的トークンを持ちません。このサインインの動作確認は Tableau Cloud でのみ行っており、Tableau Server では未確認です。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
 
 接続状態は、Claude に「steward の準備を確認して」と頼むと `tableau_auth.py status` で確かめます。
 
