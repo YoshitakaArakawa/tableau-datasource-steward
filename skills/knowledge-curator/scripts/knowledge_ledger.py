@@ -123,7 +123,10 @@ def load_ledger(path: str) -> dict:
             raise SystemExit(f"global 以外の scope は扱わない: {item_name(it)}")
         over = limit_violations(it)
         if over:
-            raise SystemExit(f"Knowledge の上限を超える item: {item_name(it)[:80]!r}: " + " / ".join(over))
+            # 止めない。Knowledge から取り込んだ長い文面でも台帳を開けるようにし、
+            # 書き込みだけを plan の機械ゲート（gate_reasons）で止める
+            print(f"[ledger] WARNING: Knowledge の上限を超える item: {item_name(it)[:80]!r}: "
+                  + " / ".join(over), file=sys.stderr)
         names.append(item_name(it))
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
@@ -612,6 +615,7 @@ def gate_reasons(check_path: str, ledger: dict,
     - 点検で error / unknown が出た
     - 点検結果に無い（点検の後に足した・改名した）
     - 点検した文面と、いまの台帳の文面が違う（点検の後に直した）
+    - name / statement が Knowledge の書き込み上限を超える
     """
     data = json.loads(Path(check_path).read_text(encoding="utf-8"))
     stale = stale_reason(data, max_age_hours)
@@ -621,6 +625,10 @@ def gate_reasons(check_path: str, ledger: dict,
     out = {}
     for it in ledger["items"]:
         name = item_name(it)
+        over = limit_violations(it)
+        if over:
+            out[name] = [f"limit_exceeded: {o}" for o in over]
+            continue
         c = checked.get(name)
         if c is None:
             out[name] = ["点検結果に無い。台帳に対して check をやり直す"]
