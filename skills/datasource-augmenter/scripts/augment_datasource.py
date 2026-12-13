@@ -358,12 +358,60 @@ def preflight_desc_only(server, source_luid: str, oauth_username: str | None = N
 
 
 # --- verify --------------------------------------------------------------------
+def _ws(s: str) -> str:
+    """空白の連なりを 1 つに畳む。
+
+    XML の属性値は改行がパーサで空白に正規化され、Tableau は改行を &#10; で書き戻す。
+    formula / desc の照合が改行表現の差で落ちないよう、両辺をこれで揃える。
+    """
+    return " ".join((s or "").split())
+
+
+def _columns_for(root, field: str) -> list:
+    """inject_description と同じ規則で、表示名 field の <column> を探す。
+
+    caption='X' を優先し、caption を持つ列が無ければ caption の無い name='[X]' を使う
+    （caption は表示名と内部名が違うときだけ存在する）。
+    """
+    cols = list(root.iter("column"))
+    by_caption = [c for c in cols if c.get("caption") == field]
+    if by_caption:
+        return by_caption
+    return [c for c in cols if c.get("caption") is None and c.get("name") == f"[{field}]"]
+
+
 def verify_tds(txt: str, spec: dict) -> dict:
+    """編集が対象の列そのものに入っているかを ElementTree で確かめる。
+
+    desc: 対象列の直下の <desc> のテキストが期待文を含むこと。別の列に同じ文が
+    あっても合格にしない。calc: caption が一致する <column> が <calculation> 子を持ち、
+    その formula が期待式と一致すること（空白は畳んで比較）。
+    """
     checks = {}
+    try:
+        root = ET.fromstring(txt.lstrip("﻿"))
+    except ET.ParseError as e:
+        print(f"verify_tds: .tds を XML として読めない: {e}", file=sys.stderr)
+        root = None
     for d in spec.get("descriptions", []):
-        checks[f"desc:{d['field_caption']}"] = _xml_escape(d["text"]) in txt
+        want = _ws(d["text"])
+        ok = False
+        if root is not None:
+            for col in _columns_for(root, d["field_caption"]):
+                for desc in col.findall("desc"):
+                    if want in _ws("".join(desc.itertext())):
+                        ok = True
+        checks[f"desc:{d['field_caption']}"] = ok
     for c in spec.get("calcs", []):
-        checks[f"calc:{c['caption']}"] = _xml_escape(c["caption"]) in txt
+        want = _ws(c["formula"])
+        ok = False
+        if root is not None:
+            for col in root.iter("column"):
+                if col.get("caption") != c["caption"]:
+                    continue
+                if any(_ws(calc.get("formula")) == want for calc in col.findall("calculation")):
+                    ok = True
+        checks[f"calc:{c['caption']}"] = ok
     return checks
 
 

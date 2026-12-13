@@ -94,7 +94,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 ## 検証の注意
 
 - 検証の失敗は握り潰さず result に出す。
-- desc・calc の survive は再 DL した `.tds` の round-trip が正。GraphQL（calc 登録・coverage）はカタログのインデックス依存で 1 テンポ遅れることがあり、`verified` の合否には含めない。MCP `get-datasource-metadata` も calc を formula / description 付きで列挙するが、同じくインデックス反映後に見えるため即時検証には使わない。
+- desc・calc の survive は再 DL した `.tds` の round-trip が正。照合は列単位で行う（desc は対象列の `<desc>`、calc は caption 一致の列の `<calculation>` formula）。GraphQL（calc 登録・coverage）はカタログのインデックス依存で 1 テンポ遅れることがあり、`verified` の合否には含めない。MCP `get-datasource-metadata` も calc を formula / description 付きで列挙するが、同じくインデックス反映後に見えるため即時検証には使わない。
 - **grain（datasource.description）は `.tds` に乗らない**カタログ属性。publish 後に `datasources.get_by_id(luid).description` を再 query して一致を検証する（`datasource_description_check`）。
 - **カバレッジ**: GraphQL は論理テーブル自体を ColumnField として数える（名前が upstream テーブル名と一致し upstream 列を持たない擬似列）。coverage は擬似列を分母から除外し、除外分を `pseudo_table_fields_excluded` に出す。coverage は情報提供で `verified` の合否には含めない（部分整備は正当なユースケース）。
 - source 列経路の verify は REST 直読で即時確定する。Catalog / MCP（`descriptionInherited`）への露出はインデックス反映後（目安 15〜60 秒）。

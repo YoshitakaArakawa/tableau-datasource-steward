@@ -77,7 +77,9 @@ republish は connection オブジェクトを作り直すため、embed 済み�
   - `published_luid` / `published_name` / `mode` / `desc_only`
   - `luid_preserved`: Overwrite で LUID が維持されたか（false なら `verified` も false）
   - `preflight` / `diff_gate`: desc-only モードの安全装置の判定内容（他モードは null）。preflight / ゲートで中止した場合は `aborted` に理由が入り exit code 2
-  - `roundtrip_checks`（desc・calc の survive）/ `calc_registered_graphql`（GraphQL での calc 登録確認）
+  - `roundtrip_checks`（desc・calc の survive。publish 前の編集結果と再 DL した `.tds` の両方に同じ判定をかける）/ `calc_registered_graphql`（GraphQL での calc 登録確認）
+    - `desc:<field_caption>`: 対象列（`caption='X'`、無ければ caption の無い `name='[X]'`）の直下の `<desc>` が期待文を含むか。別の列に同じ文があっても合格にしない
+    - `calc:<caption>`: caption が一致する `<column>` が `<calculation>` 子を持ち、formula が期待式と一致するか（空白・改行の差は無視）
   - `coverage`（物理列の desc カバレッジ：`regular_columns` / `described` / `undescribed` / `undescribed_columns` / `pseudo_table_fields_excluded`。論理テーブル由来の擬似列は分母から除外済み）
   - `datasource_description_check`（grain の再 query 一致）/ `embed_check`（OAuth 再 embed 指定時のみ。`embed_password_all` が false なら `verified` も false）/ `verified`
 - `--rollback` 指定時は publish せず、`original.tdsx` を元 PDS へ Overwrite 再 publish する。grain は `rollback.json` の編集前の値に戻す（元が未設定なら消す）。出力は `luid_preserved` / `grain_source` / `grain_restored`。`luid_preserved` か `grain_restored` が false なら exit code 2。`rollback.json` が無い旧 out-dir では grain を現在値のまま保ち、`grain_source: "current"` / `grain_restored: null` と `warnings` を返す
