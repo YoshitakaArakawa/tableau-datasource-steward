@@ -122,13 +122,15 @@ work/
 | OAuth（既定） | `STEWARD_AUTH` 未設定、または `oauth` | ブラウザサインイン。静的トークンを持たない |
 | PAT | `STEWARD_AUTH=pat` のときだけ | REST API の公式なサインイン方式。ブラウザ不要 |
 
-`PAT_NAME` / `PAT_VALUE` があるだけでは PAT に切り替わりません。
+`STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE` があるだけでは PAT に切り替わりません。
 
 **OAuth** は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインです。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
 
 この OAuth フローは、[REST API の認証ドキュメント](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_concepts_auth.htm)に載っている方式ではありません。Tableau Server では動作を確かめていません。Tableau Server で使うとき、非対話で実行するとき、OAuth フローが動かなくなったときは PAT を使ってください。
 
-**PAT**（Personal Access Token）は、Tableau のアカウント設定で発行したトークンの名前と値を `.env` の `PAT_NAME` / `PAT_VALUE` に入れ、`STEWARD_AUTH=pat` を設定して使います。スクリプトは実行のたびにサインインし、終了時にサインアウトします。トークンもセッションもディスクにキャッシュしません。
+**PAT**（Personal Access Token）は、Tableau のアカウント設定で発行したトークンの名前と値を `.env` の `STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE` に入れ、`STEWARD_AUTH=pat` を設定して使います。スクリプトは実行のたびにサインインし、終了時にサインアウトします。トークンもセッションもディスクにキャッシュしません。
+
+変数名を Tableau MCP の `PAT_NAME` / `PAT_VALUE` と分けているのは、steward と MCP が同じトークンを取り違えて共有しないためです。PAT モードでは `SERVER` が `https://` で始まっていないと拒否します（スキームなしも拒否します）。PAT の値を平文で送らないためです。
 
 > [!CAUTION]
 > 同じ PAT で再びサインインすると、Tableau は前のセッションを無効にします。

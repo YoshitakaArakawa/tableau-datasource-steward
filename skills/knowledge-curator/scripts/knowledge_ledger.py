@@ -171,7 +171,7 @@ def _repo_modules():
             break
     else:
         raise RuntimeError("plugin-root scripts/ (with tableau_auth.py) not found")
-    from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
+    from tableau_auth import signed_in_server  # noqa: E402  (OAuth or PAT)
     from metadata_api import graphql  # noqa: E402
     return signed_in_server, graphql
 

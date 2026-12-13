@@ -22,15 +22,19 @@ Two sign-in modes, chosen by STEWARD_AUTH (`oauth` | `pat`):
   server.auth.sign_in (documented REST API sign-in). Nothing is cached; the
   session is signed out when the context exits.
 
-PAT mode is explicit-only: unset STEWARD_AUTH means oauth even when PAT_NAME /
-PAT_VALUE exist. The Tableau MCP server reads the same variable names, and a PAT
-signing in again invalidates its earlier session, so auto-switching would make
-steward and the MCP server sign each other out. Use a PAT for steward that is
-different from the MCP server's. JWT sign-in (Connected App / UAT) is not implemented.
+PAT mode is explicit-only: unset STEWARD_AUTH means oauth even when
+STEWARD_PAT_NAME / STEWARD_PAT_VALUE exist. The variable names differ from the
+Tableau MCP server's PAT_NAME / PAT_VALUE on purpose: python-dotenv does not
+override variables already in the process environment, so shared names would let
+steward silently sign in with the MCP server's token. A PAT signing in again
+invalidates its earlier session, so the two would sign each other out. Use a PAT
+for steward that is different from the MCP server's. PAT mode requires an
+https:// SERVER so the long-lived secret is never sent in clear text. JWT sign-in
+(Connected App / UAT) is not implemented.
 
 Required .env variables: SERVER, SITE_NAME
 Optional .env variables: OAUTH_CALLBACK_PORT (default 8765), STEWARD_AUTH,
-                         PAT_NAME, PAT_VALUE
+                         STEWARD_PAT_NAME, STEWARD_PAT_VALUE
 
 Usage:
 
@@ -108,16 +112,16 @@ def _load_env() -> None:
 
 # ----- Auth mode selection -----
 AUTH_MODES = ("oauth", "pat")
-PAT_NAME_VAR = "PAT_NAME"
-PAT_VALUE_VAR = "PAT_VALUE"
+# Deliberately not the Tableau MCP server's PAT_NAME / PAT_VALUE (see the module docstring).
+PAT_NAME_VAR = "STEWARD_PAT_NAME"
+PAT_VALUE_VAR = "STEWARD_PAT_VALUE"
 
 
 def auth_mode() -> str:
     """Return 'oauth' or 'pat'.
 
     'pat' only when STEWARD_AUTH=pat. Unset means 'oauth' even if PAT variables
-    exist: the Tableau MCP server reads the same names, and auto-switching would
-    make the two sign each other out (see the module docstring).
+    exist, so a PAT never takes over sign-in by accident (see the module docstring).
     """
     _load_env()
     requested = (os.environ.get("STEWARD_AUTH") or "").strip().lower()
@@ -137,6 +141,20 @@ def _pat_credentials() -> tuple[str, str]:
     if missing:
         sys.exit(f"ERROR: STEWARD_AUTH=pat requires env vars: {', '.join(missing)}")
     return name, value
+
+
+def _require_https(server_url: str) -> None:
+    """PAT mode only: refuse a SERVER that is not https:// before any network call.
+
+    tableauserverclient prepends http:// to a scheme-less address, which would send
+    the long-lived PAT secret in clear text. The message names only the scheme.
+    """
+    scheme = urllib.parse.urlsplit(server_url).scheme.lower() if "://" in server_url else ""
+    if scheme != "https":
+        shown = f"{scheme}://" if scheme else "no scheme"
+        raise SystemExit(
+            f"[auth] ERROR: STEWARD_AUTH=pat requires SERVER to start with https:// (got {shown})"
+        )
 
 
 def _redact(text: str, secrets_: list[str]) -> str:
@@ -438,6 +456,7 @@ def _pat_sign_in(server_url: str, site_name: str) -> "TSC.Server":
     Tableau MCP server using the same PAT. Give each concurrent runner (and the MCP
     server) its own PAT.
     """
+    _require_https(server_url)
     name, value = _pat_credentials()
     server = _new_server(server_url)
     auth = TSC.PersonalAccessTokenAuth(name, value, site_id=site_name)
@@ -518,13 +537,20 @@ def _oauth_signed_in_server():
 
 # ----- CLI: logout / status -----
 def _cli_logout() -> int:
-    if auth_mode() == "pat":
+    """Remove any OAuth session cache regardless of mode, then report the PAT mode note."""
+    mode = auth_mode()
+    _remove_oauth_cache()
+    if mode == "pat":
         print("[auth] mode: pat (nothing cached; each run signs out on exit)")
-        return 0
+    return 0
+
+
+def _remove_oauth_cache() -> None:
+    """Sign the cached OAuth session out (best effort) and delete the cache file."""
     path = _cache_path()
     if not path.exists():
         print("[auth] no cached session to remove")
-        return 0
+        return
     try:
         cache = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
@@ -551,7 +577,6 @@ def _cli_logout() -> int:
                 print(f"[auth] server-side sign_out best-effort failed: {e}")
     path.unlink()
     print(f"[auth] deleted cache: {path}")
-    return 0
 
 
 def _cli_status_pat() -> int:

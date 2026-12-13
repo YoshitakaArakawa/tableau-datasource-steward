@@ -43,9 +43,10 @@ desc-only Overwrite が準非破壊と言えるのは、人間の目視承認を
 ## 認証と MCP
 
 - Tableau API は `scripts/tableau_auth.py` の `signed_in_server()` で叩く。`.env` は呼び出し側の作業ディレクトリから親へたどって探す。
-- サインイン方式は `STEWARD_AUTH`（`oauth` | `pat`）で選ぶ。PAT は `STEWARD_AUTH=pat` のときだけ使い、未設定なら `PAT_NAME` / `PAT_VALUE` があっても `oauth` になる。どちらが効いているかは `tableau_auth.py status` の `mode:` で確かめる。
+- サインイン方式は `STEWARD_AUTH`（`oauth` | `pat`）で選ぶ。PAT は `STEWARD_AUTH=pat` のときだけ使い、未設定なら `STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE` があっても `oauth` になる。どちらが効いているかは `tableau_auth.py status` の `mode:` で確かめる。
   - **OAuth（既定）**: PKCE のブラウザサインイン。REST API の文書化された方式ではなく、Tableau Server では未検証。セッションのキャッシュはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`、`STEWARD_AUTH_CACHE_DIR` で上書き可）に置く。
-  - **PAT**: REST API の公式なサインイン方式。Tableau Server・非対話の実行・OAuth が動かないときに使う。実行ごとにサインインし、終了時にサインアウトする。トークンもセッションもキャッシュしない。
+  - **PAT**: REST API の公式なサインイン方式。Tableau Server・非対話の実行・OAuth が動かないときに使う。実行ごとにサインインし、終了時にサインアウトする。トークンもセッションもキャッシュしない。`SERVER` が `https://` で始まらないと拒否する。
+  - 変数名を Tableau MCP の `PAT_NAME` / `PAT_VALUE` と分けているのは、steward と MCP が同じトークンを取り違えて共有しないため。
   - 同じ PAT で再サインインすると前のセッションが無効になる。steward の PAT は Tableau MCP が使う PAT と別のトークンにする（同じだと互いのセッションを切り合う）。steward を並行実行するなら、実行ごとに別の PAT を使う。
   - JWT（Connected App / Unified Access Token）は未実装。
 - PAT の値・セッショントークンを出力・ログ・成果物に書かない。

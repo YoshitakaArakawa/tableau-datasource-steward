@@ -43,7 +43,7 @@ PDS をセマンティックレイヤーとして継続メンテする Skill 群
 進捗:
 - [ ] 呼び出し側プロジェクトの作業ディレクトリ（またはその親）に `.env` があり、`SERVER` / `SITE_NAME` が入っているか確かめる。無ければ、テンプレート `${CLAUDE_PLUGIN_ROOT}/.env.template` をコピーして実値を入れるよう依頼する
 - [ ] `uv` が使えるか確かめる（`uv --version`）。同梱スクリプトはすべて `uv run <script>` で実行し、依存はスクリプト冒頭の inline metadata から自動で入る
-- [ ] `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/tableau_auth.py status` でサインインできるか確かめる。`mode: oauth` で `no cached session` なら、ブラウザでのサインインを先に依頼する（ブラウザ待ちでハングさせない）。`mode: pat`（`STEWARD_AUTH=pat` のときだけ）で失敗したら、`PAT_NAME` / `PAT_VALUE` と PAT の失効を確かめるよう依頼する。PAT は Tableau MCP と別のトークンにする（同じだと互いのセッションを切り合う）
+- [ ] `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/tableau_auth.py status` でサインインできるか確かめる。`mode: oauth` で `no cached session` なら、ブラウザでのサインインを先に依頼する（ブラウザ待ちでハングさせない）。`mode: pat`（`STEWARD_AUTH=pat` のときだけ）で失敗したら、`STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE`・PAT の失効・`SERVER` が `https://` で始まるかを確かめるよう依頼する。PAT は Tableau MCP と別のトークンにする（同じだと互いのセッションを切り合う）。変数名を MCP の `PAT_NAME` / `PAT_VALUE` と分けているのは、両者が同じトークンを取り違えて共有しないため
 - [ ] 出力先を決めて宣言する（下記）
 
 パスの読み替え: このプラグインのルートは `${CLAUDE_PLUGIN_ROOT}`。references や各 Skill の表にある `scripts/...`（共通モジュール）はこのルート直下、`skills/<name>/scripts/...` は各 Skill の同梱スクリプトを指す。

@@ -14,7 +14,7 @@ estimate: ユーザーが指定した範囲（project / PDS 名 / LUID）に対�
   「全部やると大変」という警告を出す（対象の絞り直しを促すゲート）。
 
 run: spec ディレクトリ（1 PDS = 1 spec.json）を進捗 manifest 付きで一括実行する。
-  - 開始前に認証前チェック（cached session が無ければ即エラー。ブラウザ待ちハング防止）
+  - 開始前に認証前チェック（tableau_auth.py status が非 0 なら即エラー。OAuth は cached session 無しも含む。ブラウザ待ちハング防止）
   - spec ごとに実行前ゲート: spec の field_caption が実スキーマに存在するか照合
     （余剰キー = 中止。読み違いの spec を publish させない）
   - augment_datasource.py を subprocess 実行し、RESULT_JSON を manifest に記録
@@ -152,7 +152,7 @@ def _auth_precheck() -> None:
     if r.returncode != 0:
         raise SystemExit(
             "auth precheck failed: OAuth なら cached session が無いか失効。先に signed_in_server() で"
-            "サインインしてから再実行する。PAT なら PAT_NAME / PAT_VALUE と失効を確かめる。"
+            "サインインしてから再実行する。PAT なら STEWARD_PAT_NAME / STEWARD_PAT_VALUE・失効・SERVER の https:// を確かめる。"
             f"\n{r.stdout.strip()}\n{r.stderr.strip()}")
 
 

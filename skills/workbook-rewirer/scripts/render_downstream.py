@@ -20,7 +20,7 @@ usage:
 
 Output: PNGs under <out-dir>/<workbook_slug>_<luid8>/, a full per-view record
 in <out-dir>/result.json, and a `RESULT_JSON:` summary line (tally + errors)
-on stdout. Auth: OAuth (scripts/tableau_auth.py, signed_in_server()).
+on stdout. Auth: OAuth or PAT (scripts/tableau_auth.py, signed_in_server()).
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _find_repo_scripts() -> Path:
 
 sys.path.insert(0, str(_find_repo_scripts()))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # sibling rewire_workbook
-from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
+from tableau_auth import signed_in_server  # noqa: E402  (OAuth or PAT)
 from metadata_api import graphql  # noqa: E402
 from rewire_workbook import export_view_images, _slug  # noqa: E402  (fresh render, view-level error capture)
 
