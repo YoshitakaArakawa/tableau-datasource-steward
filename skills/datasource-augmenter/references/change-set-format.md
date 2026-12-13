@@ -66,7 +66,7 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 | `formula` | yes | Tableau Calc 構文の式（caller 提供必須）。XML escape はスクリプトが行う |
 | `datatype` | yes | `real` / `integer` / `string` / `boolean` / `date` / `datetime` |
 | `role` | no | `measure` / `dimension`。省略時は datatype から導出（数値→measure） |
-| `type` | no | `quantitative` / `nominal` / `ordinal`。省略時は role から導出 |
+| `type` | no | `quantitative` / `nominal` / `ordinal`。省略時は datatype から導出（数値→quantitative、それ以外→nominal）。`role` を指定しても `type` は role ではなく datatype から決まる |
 | `description` | no | calc 自体の説明文。注入する `<column>` に `<desc>` として付与 |
 
 ## 出力

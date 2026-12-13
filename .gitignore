@@ -9,9 +9,6 @@ scripts/tableau_auth_pat.py
 # 認証情報（実値は commit しない。テンプレートは .env.template）
 .env
 
-# OAuth トークンキャッシュ（生 access_token を含む）
-.auth-cache/
-
 .mcp.json
 
 # Python
