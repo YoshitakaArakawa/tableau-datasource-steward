@@ -65,7 +65,7 @@ PDS をセマンティックレイヤーとして継続メンテする Skill 群
 - 変更対象（name / luid / project）と rollback / 破棄手順
 - 説明の出所（`extracted` / `inferred`）。confidence の低い `inferred` と `conflict: true` を先頭に置き、追認にならないよう確認対象を絞る
 - 承認待ちの修正草案（`audits[]` の原文・修正案・`moved_to`）、BP 候補・calc 候補の件数と代表例
-- 構造の指摘（`structure_findings[]`）を `type` ごとの件数と代表例で示す。書き込んでいないことと、適用は Tableau Desktop か Web 編集で人が行うことを添える。rename・hide・role や型の変更は下流 workbook の参照を壊しうるので、該当フィールドを使う workbook の有無を併記する
+- 構造の指摘（`structure_findings[]`）を `type` ごとの件数と代表例で示す。書き込んでいないことと、適用は Tableau Desktop か Web 編集で人が行うことを添える。rename・hide・role や型の変更は下流 workbook の参照を壊しうる。この監査は下流 workbook での使用を確かめていないので、そのことを明記し、適用の前に下流 workbook を確かめるよう伝える
 - 認証されていない PDS と、品質警告が付いた PDS の一覧（inspector の `trust`）
 - レビュー面（ライブカタログを読み直したレポート）への参照
 

@@ -8,11 +8,12 @@
 # ///
 """PDS のスキーマ棚卸しを Metadata API (GraphQL) 1 クエリで取得する。
 
-列（name / dataType / role / isHidden / description / upstream 1:1）・既存 calc
-（formula / description）・datasource description（grain）・擬似列の除外・skip 候補
-の分類までを一括で行う。MCP get-datasource-metadata は並列呼び出しで不安定
-（断続 401）なため、列メタもここに寄せ、MCP は defaultAggregation とサンプル値の
-補完に限定する。
+列（name / dataType / role / aggregation（既定集計）/ folderName / isHidden /
+description / upstream 1:1）・既存 calc（formula / description）・datasource
+description（grain）・trust（認証・品質警告・extract の最終更新）・擬似列の除外・
+skip 候補の分類・構造の目印（structure_signals）までを一括で行う。既定集計も
+GraphQL の aggregation で読む。MCP get-datasource-metadata は並列呼び出しで不安定
+（断続 401）なため、サンプル値の補完に限定する。
 
 usage:
     python read_schema.py --pds-luid <luid> [--out schema.json]
@@ -23,6 +24,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 # Windows コンソール (cp932) の文字化け対策。列名照合はファイル経由が正。
@@ -86,22 +88,55 @@ def classify_skip(field: dict) -> str | None:
 # 末尾が ID / key を示す語（order_id, Customer Key, userId, 顧客ID 等）
 _KEY_NAME_CAMEL = re.compile(r"[a-z0-9]I[Dd]$|[^\x00-\x7f]ID$")
 _KEY_NAME_WORD = re.compile(r"(?:^|[\s_\-])(?:id|key|sk|pk|fk|guid|uuid|luid)$", re.I)
-# 日付・時刻を示す名前
-_DATE_NAME = re.compile(
-    r"(?:date|time|timestamp|(?:^|[\s_\-])(?:at|on|day|month|year)$|日付|日時|年月|時刻)", re.I)
-# 合計に意味が無い measure を示す名前（率・単価・平均）
-_NONADDITIVE_NAME = re.compile(
-    r"(?:rate|ratio|percent|pct|%|avg|average|mean|median|price|率|割合|単価|平均)", re.I)
-# データベースの列名そのままの snake_case
-_SNAKE_NAME = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
+# 英語の語は単語単位で照合する。区切りは空白・`_`・`-`・`.` と camelCase の境目
+# （conversionRate → conversion rate）。部分一致にすると Generated・Corporate・
+# Sentiment・Runtime 等で誤検出する。日本語は部分一致のまま。
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_WORD_SEP = re.compile(r"[\s_\-.]+")
+# 日付・時刻を示す名前。語 date / time / timestamp / datetime を含むか、末尾の語が
+# at / day（created_at, Order Day）。on・month・year は文字列でも正当なので拾わない
+_DATE_WORDS = {"date", "time", "timestamp", "datetime"}
+_DATE_LAST_WORDS = {"at", "day"}
+_DATE_NAME_JA = re.compile(r"日付|日時|年月|時刻")
+# 合計に意味が無い measure を示す名前（率・単価・平均）。price は unit price だけ
+# （Total Price・Extended Price は金額）。discount・margin は率と金額の両方があるので拾わない
+_NONADDITIVE_WORDS = {"rate", "ratio", "percent", "pct", "avg", "average", "mean", "median"}
+_NONADDITIVE_NAME_JA = re.compile(r"率|割合|単価|平均")
+# データベースの列名そのままの snake_case（order_date / ORDER_DATE）
+_SNAKE_NAME = re.compile(r"^(?:[a-z0-9]+(?:_[a-z0-9]+)+|[A-Z0-9]+(?:_[A-Z0-9]+)+)$")
+
+
+def _match_name(name: str) -> str:
+    """照合用の名前。前後の空白を除き、NFKC で全角英数を半角にそろえる。"""
+    return unicodedata.normalize("NFKC", name).strip()
+
+
+def _words(name: str) -> list[str]:
+    return [w for w in _WORD_SEP.split(_CAMEL_BOUNDARY.sub(" ", name).casefold()) if w]
 
 
 def _is_key_name(name: str) -> bool:
     return bool(_KEY_NAME_WORD.search(name) or _KEY_NAME_CAMEL.search(name))
 
 
+def _is_date_name(name: str) -> bool:
+    if _DATE_NAME_JA.search(name) or (name.endswith("日") and not name.endswith("曜日")):
+        return True
+    words = _words(name)
+    return bool(_DATE_WORDS.intersection(words) or (words and words[-1] in _DATE_LAST_WORDS))
+
+
+def _is_nonadditive_name(name: str) -> bool:
+    if "%" in name or _NONADDITIVE_NAME_JA.search(name):
+        return True
+    words = _words(name)
+    if _NONADDITIVE_WORDS.intersection(words) or "unitprice" in words:
+        return True
+    return any(a == "unit" and b == "price" for a, b in zip(words, words[1:]))
+
+
 def _norm_name(name: str) -> str:
-    return re.sub(r"[\s_\-]+", "", name).casefold()
+    return re.sub(r"[\s_\-]+", "", _match_name(name)).casefold()
 
 
 def _norm_formula(formula: str) -> str:
@@ -123,7 +158,7 @@ def structure_signals(fields: list[dict]) -> list[dict]:
     for names in by_name.values():
         if len(names) > 1:
             out.append({"signal": "duplicate_name", "fields": sorted(names),
-                        "reason": "大文字小文字・空白・区切り記号を除くと同名"})
+                        "reason": "全角英数を半角にそろえ、空白・_・- を除いて大文字小文字を無視すると同名"})
 
     by_formula: dict[str, list[str]] = {}
     for f in visible:
@@ -138,22 +173,23 @@ def structure_signals(fields: list[dict]) -> list[dict]:
         name, role = f["name"], (f.get("role") or "").upper()
         dtype = (f.get("dataType") or "").upper()
         agg = (f.get("aggregation") or "").casefold()
-        if _is_key_name(name):
+        key = _match_name(name)  # 照合用。出力の fields は元の名前のまま
+        if _is_key_name(key):
             if role == "MEASURE":
                 out.append({"signal": "key_as_measure", "fields": [name],
                             "reason": f"ID / key らしい名前が measure（既定集計 {f.get('aggregation')!r}）"})
             else:
                 out.append({"signal": "key_visible", "fields": [name],
                             "reason": "ID / key らしい名前が表示されている"})
-        if dtype == "STRING" and _DATE_NAME.search(name):
+        if dtype == "STRING" and _is_date_name(key):
             out.append({"signal": "date_as_string", "fields": [name],
                         "reason": "日付・時刻らしい名前が文字列型"})
-        if role == "MEASURE" and agg == "sum" and _NONADDITIVE_NAME.search(name):
+        if role == "MEASURE" and agg == "sum" and _is_nonadditive_name(key):
             out.append({"signal": "nonadditive_sum", "fields": [name],
                         "reason": "率・単価・平均らしい名前の既定集計が Sum"})
-        if _SNAKE_NAME.match(name):
+        if _SNAKE_NAME.match(key):
             out.append({"signal": "technical_name", "fields": [name],
-                        "reason": "データベースの列名そのままの snake_case"})
+                        "reason": "データベースの列名そのままの snake_case（小文字か大文字）"})
     return out
 
 
