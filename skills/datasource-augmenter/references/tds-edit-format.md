@@ -38,6 +38,9 @@ datasource 直下の `<column>` は、display 名と内部 `name` が異なる�
 ```
 
 - 対象列が self-closing（`<column ... />`）なら open タグ + `<desc>` + `</column>` に展開する
+- datasource 直下に `<column>` が無い列は、metadata-record の型から `<column>` を合成して `<desc>` を載せる。`role` / `type` はその型の既定値で書く（integer / real は `measure` / `quantitative`、date / datetime は `dimension` / `ordinal`、それ以外は `dimension` / `nominal`）。既定と違う値を書くと、説明を足すだけで列の分類が変わる
+  - 列は表示名（metadata-record の local-name から `[]` を外したもの）で引く。remote-name だけが一致する列は合成しない（`caption` を付けると表示名を書き換えるため）
+  - 合成するのは string / boolean / integer / real / date / datetime の列だけ。それ以外の型（spatial など）は既定値を確かめていないので、エラーにして止める
 - 既存 `<desc>` があれば置換する（重複させない）
 - `<run>` のテキストは XML escape（`& < > ' "`）する
 
