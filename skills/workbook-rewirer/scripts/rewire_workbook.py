@@ -28,7 +28,7 @@ rollback.json (name / project / show_tabs / LUID at run time) in out-dir;
 --rollback republishes that original over the source workbook (Overwrite) and
 verifies the LUID survived (exit 2 otherwise). No --spec needed for rollback.
 
-Auth: OAuth (scripts/tableau_auth.py, signed_in_server()). Spec format:
+Auth: OAuth or PAT (scripts/tableau_auth.py, signed_in_server()). Spec format:
     ../references/rewire-spec-format.md
 XML edit format:
     ../references/twb-edit-format.md
@@ -64,7 +64,7 @@ def _find_repo_scripts() -> Path:
 
 sys.path.insert(0, str(_find_repo_scripts()))
 import tableauserverclient as TSC  # noqa: E402
-from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
+from tableau_auth import signed_in_server  # noqa: E402  (OAuth or PAT)
 from metadata_api import graphql  # noqa: E402
 
 

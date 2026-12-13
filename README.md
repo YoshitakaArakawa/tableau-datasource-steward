@@ -62,7 +62,7 @@ Tableau の Published Data Source は、実質的に組織のセマンティッ�
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/tableau_auth.py` | OAuth (PKCE) サインイン。`status` サブコマンドで接続前チェック |
+| `scripts/tableau_auth.py` | サインイン（既定 OAuth (PKCE)、`STEWARD_AUTH=pat` で PAT）。`status` サブコマンドで接続前チェック |
 | `scripts/metadata_api.py` | Metadata API (GraphQL) クライアント。読取の主経路 |
 | `scripts/batch_augment.py` | 整備バッチの orchestrator（コスト見積もり / 一括実行・再開） |
 | `scripts/metadata_report.py` | 反映結果のレビュー用 HTML レポート生成（読取専用） |
@@ -119,9 +119,31 @@ work/
 
 ### 3. サインインを確かめる
 
-認証は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインで、静的トークンを持ちません。このサインインの動作確認は Tableau Cloud でのみ行っており、Tableau Server では未確認です。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
+サインイン方式は 2 つあり、`.env`（または環境変数）の `STEWARD_AUTH` で選びます。
 
-接続状態は、Claude に「steward の準備を確認して」と頼むと `tableau_auth.py status` で確かめます。
+| 方式 | 選び方 | 特徴 |
+|---|---|---|
+| OAuth（既定） | `STEWARD_AUTH` 未設定、または `oauth` | ブラウザサインイン。静的トークンを持たない |
+| PAT | `STEWARD_AUTH=pat` のときだけ | REST API の公式なサインイン方式。ブラウザ不要 |
+
+`STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE` があるだけでは PAT に切り替わりません。
+
+**OAuth** は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインです。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
+
+この OAuth フローは、[REST API の認証ドキュメント](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_concepts_auth.htm)に載っている方式ではありません。Tableau Server では動作を確かめていません。Tableau Server で使うとき、非対話で実行するとき、OAuth フローが動かなくなったときは PAT を使ってください。
+
+**PAT**（Personal Access Token）は、Tableau のアカウント設定で発行したトークンの名前と値を `.env` の `STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE` に入れ、`STEWARD_AUTH=pat` を設定して使います。スクリプトは実行のたびにサインインし、終了時にサインアウトします。トークンもセッションもディスクにキャッシュしません。
+
+変数名を Tableau MCP の `PAT_NAME` / `PAT_VALUE` と分けているのは、steward と MCP が同じトークンを取り違えて共有しないためです。PAT モードでは `SERVER` が `https://` で始まっていないと拒否します（スキームなしも拒否します）。PAT の値を平文で送らないためです。
+
+> [!CAUTION]
+> 同じ PAT で再びサインインすると、Tableau は前のセッションを無効にします。
+> - steward には、Tableau MCP が使う PAT とは**別のトークン**を発行して使ってください。同じトークンだと、steward と MCP が互いのセッションを切り合います。
+> - steward を並行実行するときは、実行ごとに別の PAT を使ってください。
+
+Connected App / Unified Access Token の JWT サインインは実装していません。
+
+接続状態は、Claude に「steward の準備を確認して」と頼むと `tableau_auth.py status` で確かめます。出力の `mode:` が使われる方式です。PAT のときは実際にサインインとサインアウトをして確かめます。
 
 ### 4. Tableau MCP（読取系の一部で併用）
 

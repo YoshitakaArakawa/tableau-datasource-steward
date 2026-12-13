@@ -27,7 +27,7 @@ usage:
     python metadata_report.py --projects marts,raw_pds --out report.html \\
         [--spec-dir work/<batch>/specs --spec-dir work/<batch>/specs_oauth]
 
-Auth: OAuth (tableau_auth.py, signed_in_server())。書き込み API は呼ばない。
+Auth: OAuth or PAT (tableau_auth.py, signed_in_server())。書き込み API は呼ばない。
 """
 from __future__ import annotations
 

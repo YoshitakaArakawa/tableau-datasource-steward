@@ -21,7 +21,7 @@ usage:
     # LUID 直接指定
     python cleanup_drafts.py --luids LUID1 LUID2 --projects hoist_test --execute
 
-Auth: OAuth (scripts/tableau_auth.py, signed_in_server())
+Auth: OAuth or PAT (scripts/tableau_auth.py, signed_in_server())
 """
 from __future__ import annotations
 

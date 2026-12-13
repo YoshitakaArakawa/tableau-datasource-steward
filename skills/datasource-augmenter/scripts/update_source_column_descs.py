@@ -28,7 +28,7 @@ apply の spec 形式（resolve の candidates から組み立てる）:
     {"updates": [{"table_luid": "...", "column_luid": "...", "description": "...",
                   "field": "任意（報告用の PDS フィールド名）"}]}
 
-Auth: OAuth (scripts/tableau_auth.py, signed_in_server())
+Auth: OAuth or PAT (scripts/tableau_auth.py, signed_in_server())
 """
 from __future__ import annotations
 

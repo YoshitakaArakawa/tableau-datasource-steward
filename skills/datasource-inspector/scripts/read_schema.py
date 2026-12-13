@@ -43,7 +43,7 @@ def _find_repo_scripts() -> Path:
 
 
 sys.path.insert(0, str(_find_repo_scripts()))
-from tableau_auth import signed_in_server  # noqa: E402  (OAuth)
+from tableau_auth import signed_in_server  # noqa: E402  (OAuth or PAT)
 from metadata_api import graphql  # noqa: E402
 
 Q = """

@@ -6,16 +6,35 @@
 #     "requests>=2.31",
 # ]
 # ///
-"""OAuth (PKCE) authentication helper for tableau-datasource-steward skills.
+"""Authentication helper for tableau-datasource-steward skills.
 
 Loads .env from the current working directory or its nearest ancestor
-(the caller's project, not the plugin directory), runs OAuth 2.0
-Authorization Code + PKCE flow against Tableau Cloud, injects the
-resulting access_token into a tableauserverclient Server instance,
-and yields it as a context manager.
+(the caller's project, not the plugin directory) and yields a signed-in
+tableauserverclient Server instance as a context manager.
+
+Two sign-in modes, chosen by STEWARD_AUTH (`oauth` | `pat`):
+
+- oauth (default): OAuth 2.0 Authorization Code + PKCE browser flow against
+  /oauth2/v1/auth|token, token injected into TSC. Works on Tableau Cloud but is
+  not one of the documented REST API sign-in methods. The session is cached
+  per user (see _cache_path).
+- pat: Personal Access Token via TSC.PersonalAccessTokenAuth and the public
+  server.auth.sign_in (documented REST API sign-in). Nothing is cached; the
+  session is signed out when the context exits.
+
+PAT mode is explicit-only: unset STEWARD_AUTH means oauth even when
+STEWARD_PAT_NAME / STEWARD_PAT_VALUE exist. The variable names differ from the
+Tableau MCP server's PAT_NAME / PAT_VALUE on purpose: python-dotenv does not
+override variables already in the process environment, so shared names would let
+steward silently sign in with the MCP server's token. A PAT signing in again
+invalidates its earlier session, so the two would sign each other out. Use a PAT
+for steward that is different from the MCP server's. PAT mode requires an
+https:// SERVER so the long-lived secret is never sent in clear text. JWT sign-in
+(Connected App / UAT) is not implemented.
 
 Required .env variables: SERVER, SITE_NAME
-Optional .env variables: OAUTH_CALLBACK_PORT (default 8765)
+Optional .env variables: OAUTH_CALLBACK_PORT (default 8765), STEWARD_AUTH,
+                         STEWARD_PAT_NAME, STEWARD_PAT_VALUE
 
 Usage:
 
@@ -74,13 +93,83 @@ def find_env_file(start: Path | None = None) -> Path | None:
     return None
 
 
-def load_credentials() -> dict:
+_env_loaded = False
+
+
+def _load_env() -> None:
+    """Load the nearest .env once. Existing environment variables take precedence."""
+    global _env_loaded
+    if _env_loaded:
+        return
+    _env_loaded = True
     env_path = find_env_file()
     if env_path:
         load_dotenv(env_path)
         print(f"[auth] Loaded .env from: {env_path}", file=sys.stderr)
     else:
         print("[auth] WARNING: No .env file found. Relying on environment only.", file=sys.stderr)
+
+
+# ----- Auth mode selection -----
+AUTH_MODES = ("oauth", "pat")
+# Deliberately not the Tableau MCP server's PAT_NAME / PAT_VALUE (see the module docstring).
+PAT_NAME_VAR = "STEWARD_PAT_NAME"
+PAT_VALUE_VAR = "STEWARD_PAT_VALUE"
+
+
+def auth_mode() -> str:
+    """Return 'oauth' or 'pat'.
+
+    'pat' only when STEWARD_AUTH=pat. Unset means 'oauth' even if PAT variables
+    exist, so a PAT never takes over sign-in by accident (see the module docstring).
+    """
+    _load_env()
+    requested = (os.environ.get("STEWARD_AUTH") or "").strip().lower()
+    if not requested:
+        return "oauth"
+    if requested not in AUTH_MODES:
+        sys.exit(f"ERROR: STEWARD_AUTH must be one of {AUTH_MODES}, got {requested!r}")
+    return requested
+
+
+def _pat_credentials() -> tuple[str, str]:
+    """Return (token name, token secret). Exits naming only the missing variables."""
+    _load_env()
+    name = os.environ.get(PAT_NAME_VAR) or ""
+    value = os.environ.get(PAT_VALUE_VAR) or ""
+    missing = [var for var, val in ((PAT_NAME_VAR, name), (PAT_VALUE_VAR, value)) if not val]
+    if missing:
+        sys.exit(f"ERROR: STEWARD_AUTH=pat requires env vars: {', '.join(missing)}")
+    return name, value
+
+
+def _require_https(server_url: str) -> None:
+    """PAT mode only: refuse a SERVER that is not https:// before any network call.
+
+    tableauserverclient prepends http:// to a scheme-less address, which would send
+    the long-lived PAT secret in clear text. The message names only the scheme.
+
+    The test is a case-sensitive prefix match on purpose: tableauserverclient decides
+    with the same test, so "HTTPS://host" would also get http:// prepended.
+    """
+    if not server_url.startswith("https://"):
+        scheme = urllib.parse.urlsplit(server_url).scheme if "://" in server_url else ""
+        shown = f"{scheme}://" if scheme else "no scheme"
+        raise SystemExit(
+            f"[auth] ERROR: STEWARD_AUTH=pat requires SERVER to start with https:// (got {shown})"
+        )
+
+
+def _redact(text: str, secrets_: list[str]) -> str:
+    """Mask secret values in text that is about to be printed."""
+    for s in secrets_:
+        if s:
+            text = text.replace(s, "***")
+    return text
+
+
+def load_credentials() -> dict:
+    _load_env()
 
     server_url = (os.environ.get("SERVER") or "").rstrip("/")
     if not server_url:
@@ -350,7 +439,72 @@ def _fetch_user_id(server_url: str, api_version: str, access_token: str) -> str:
 
 @contextlib.contextmanager
 def signed_in_server():
-    """Yield a TSC.Server bound to a Tableau Cloud access_token.
+    """Yield a signed-in TSC.Server (`.version`, `.site_id`, `.auth_token` usable).
+
+    The mode comes from auth_mode(): see the module docstring.
+    """
+    if auth_mode() == "pat":
+        with _pat_signed_in_server() as server:
+            yield server
+    else:
+        with _oauth_signed_in_server() as server:
+            yield server
+
+
+def _pat_sign_in(server_url: str, site_name: str) -> "TSC.Server":
+    """Sign in with the PAT from the environment. Never caches the secret or the session token.
+
+    Tableau invalidates the earlier session when the same PAT signs in again, so
+    concurrent runs sharing one PAT sign each other out, and so do steward and a
+    Tableau MCP server using the same PAT. Give each concurrent runner (and the MCP
+    server) its own PAT.
+    """
+    _require_https(server_url)
+    name, value = _pat_credentials()
+    server = _new_server(server_url)
+    auth = TSC.PersonalAccessTokenAuth(name, value, site_id=site_name)
+    try:
+        server.auth.sign_in(auth)
+    except Exception as e:  # TSC raises several types; report without echoing the secret
+        raise SystemExit(
+            f"[auth] ERROR: PAT sign-in failed ({type(e).__name__}): {_redact(str(e), [value])}"
+        ) from None
+    return server
+
+
+def _pat_sign_out(server: "TSC.Server") -> None:
+    token = server.auth_token
+    try:
+        server.auth.sign_out()
+        print("[auth] signed out (pat)", file=sys.stderr)
+    except Exception as e:
+        print(
+            f"[auth] sign_out best-effort failed ({type(e).__name__}): "
+            f"{_redact(str(e), [token or ''])}",
+            file=sys.stderr,
+        )
+
+
+@contextlib.contextmanager
+def _pat_signed_in_server():
+    """PAT mode: sign in on entry, sign out on exit. Nothing is written to the cache."""
+    creds = load_credentials()
+    site_name = creds["site_name"]
+    server = _pat_sign_in(creds["server_url"], site_name)
+    print(
+        f"[auth] signed in (pat): site_name={site_name!r} site_luid={server.site_id} "
+        f"user_id={server.user_id}",
+        file=sys.stderr,
+    )
+    try:
+        yield server
+    finally:
+        _pat_sign_out(server)
+
+
+@contextlib.contextmanager
+def _oauth_signed_in_server():
+    """OAuth mode: yield a TSC.Server bound to a Tableau Cloud access_token.
 
     Reuses a cached token from the per-user cache (see _cache_path) when one is alive;
     otherwise runs OAuth (PKCE) browser sign-in and caches the result. Does NOT
@@ -386,10 +540,19 @@ def signed_in_server():
 
 # ----- CLI: logout / status -----
 def _cli_logout() -> int:
+    """Remove any OAuth session cache regardless of mode, then report the PAT mode note."""
+    _remove_oauth_cache()  # before auth_mode(): an invalid STEWARD_AUTH must not keep the cache
+    if auth_mode() == "pat":
+        print("[auth] mode: pat (nothing cached; each run signs out on exit)")
+    return 0
+
+
+def _remove_oauth_cache() -> None:
+    """Sign the cached OAuth session out (best effort) and delete the cache file."""
     path = _cache_path()
     if not path.exists():
         print("[auth] no cached session to remove")
-        return 0
+        return
     try:
         cache = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
@@ -416,10 +579,26 @@ def _cli_logout() -> int:
                 print(f"[auth] server-side sign_out best-effort failed: {e}")
     path.unlink()
     print(f"[auth] deleted cache: {path}")
+
+
+def _cli_status_pat() -> int:
+    """Verify the PAT by signing in and out. Prints no secret values."""
+    _pat_credentials()  # fail early, naming only the missing variables
+    creds = load_credentials()
+    print(f"server_url: {creds['server_url']}")
+    print(f"site_name: {creds['site_name']!r}")
+    server = _pat_sign_in(creds["server_url"], creds["site_name"])
+    user_id = server.user_id
+    _pat_sign_out(server)
+    print(f"status: pat sign-in OK (user_id={user_id})")
     return 0
 
 
 def _cli_status() -> int:
+    mode = auth_mode()
+    print(f"mode: {mode}")
+    if mode == "pat":
+        return _cli_status_pat()
     path = _cache_path()
     print(f"cache path: {path}")
     if not path.exists():
