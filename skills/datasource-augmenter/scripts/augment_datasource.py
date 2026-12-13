@@ -115,10 +115,40 @@ def _column_attr_pattern(field_name: str) -> str:
 
 
 # datatype（属性） / role / type は datatype から導出
+def _column_default_role_type(datatype: str) -> tuple[str, str]:
+    """datasource 直下に <column> を持たない列の、role / type の既定値。
+
+    desc を載せるために <column> を合成するとき、この値で書く。既定と違う値を書くと、
+    説明を足しただけのつもりで列の分類を変えてしまう。date / datetime の既定は
+    ordinal（サイト全体の Metadata API の dataCategory で 20261213 実測）。
+    """
+    if datatype in ("integer", "real"):
+        return "measure", "quantitative"
+    if datatype in ("date", "datetime"):
+        return "dimension", "ordinal"
+    return "dimension", "nominal"
+
+
 def _role_type(datatype: str) -> tuple[str, str]:
+    """calc の role / type を spec が省いたときの導出（数値 → measure / quantitative）。"""
     if datatype in ("integer", "real"):
         return "measure", "quantitative"
     return "dimension", "nominal"
+
+
+# 合成した <column> が持ってよい属性（desc を載せる殻）
+_SYNTH_ATTRS = {"caption", "datatype", "name", "role", "type"}
+
+
+def _metadata_local_types(txt: str) -> dict[str, str]:
+    """metadata-records の local-name（[] 付き）→ local-type。"""
+    out = {}
+    for m in re.finditer(r"<metadata-record class='column'>(.*?)</metadata-record>", txt, re.S):
+        ln = re.search(r"<local-name>(\[.*?\])</local-name>", m.group(1), re.S)
+        lt = re.search(r"<local-type>(.*?)</local-type>", m.group(1), re.S)
+        if ln:
+            out[html.unescape(ln.group(1))] = lt.group(1) if lt else "string"
+    return out
 
 
 def _lookup_metadata_record(txt: str, field: str) -> dict | None:
@@ -172,7 +202,7 @@ def inject_description(txt: str, field_caption: str, text: str) -> str:
         meta = _lookup_metadata_record(txt, field_caption)
         if not meta:
             raise ValueError(f"field not found (no <column> nor metadata-record): {field_caption!r}")
-        role, type_ = _role_type(meta["datatype"])
+        role, type_ = _column_default_role_type(meta["datatype"])
         col = (f"  <column caption='{_xml_escape(field_caption)}' datatype='{meta['datatype']}' "
                f"name='[{meta['local_id']}]' role='{role}' type='{type_}'>"
                f"{_desc_block(text)}\n  </column>\n")
@@ -247,6 +277,11 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     (b) 除去後に空になった「元に存在しない <column>」（desc だけを載せるために
     metadata-record から合成した殻）を取り除いた上で、canonical XML の一致を要求する。
     一致しなければ desc 以外への変更が混入しており、publish してはならない。
+
+    合成した殻は比較から外すので、殻そのものを別に確かめる: 属性は caption / datatype /
+    name / role / type だけで、datatype は元の metadata-record の型、role / type は
+    その型の既定値（_column_default_role_type）と一致すること。違えば、説明と一緒に列の分類を
+    書き換えることになるので通さない（synthesized_mismatch）。
     """
     def _strip_desc(txt: str):
         root = ET.fromstring(txt)
@@ -267,19 +302,36 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     orig_cols = {c.get("name") for c in orig_root.iter("column")}
     edited_root = _strip_desc(edited_txt)
     synthesized = []
+    mismatch = []
+    local_types = _metadata_local_types(orig_txt)
     for parent in edited_root.iter():
         for child in list(parent):
             if (child.tag == "column" and len(child) == 0
                     and not (child.text or "").strip()
                     and child.get("name") not in orig_cols):
-                synthesized.append(child.get("name"))
+                name = child.get("name")
+                synthesized.append(name)
+                dtype = local_types.get(name)
+                extra = sorted(set(child.attrib) - _SYNTH_ATTRS)
+                if dtype is None:
+                    mismatch.append(f"{name}: 元の metadata-record に無い列")
+                elif extra:
+                    mismatch.append(f"{name}: 余分な属性 {extra}")
+                elif (child.get("datatype"), child.get("role"), child.get("type")) != (
+                        dtype, *_column_default_role_type(dtype)):
+                    mismatch.append(
+                        f"{name}: datatype/role/type が "
+                        f"{(child.get('datatype'), child.get('role'), child.get('type'))}、"
+                        f"既定は {(dtype, *_column_default_role_type(dtype))}")
                 parent.remove(child)
 
     a = ET.canonicalize(ET.tostring(orig_root, encoding="unicode"))
     b = ET.canonicalize(ET.tostring(edited_root, encoding="unicode"))
-    ok = a == b
+    ok = a == b and not mismatch
     gate = {"ok": ok, "synthesized_desc_columns": synthesized}
-    if not ok:
+    if mismatch:
+        gate["synthesized_mismatch"] = mismatch
+    if a != b:
         # 差分の先頭だけをヒントとして残す（全文 diff は out-dir の .tds を読む）
         delta = list(difflib.unified_diff(a.splitlines(), b.splitlines(), lineterm=""))
         gate["diff_head"] = [l for l in delta if l.startswith(("+", "-"))][:10]
