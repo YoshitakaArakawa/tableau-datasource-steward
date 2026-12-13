@@ -23,7 +23,9 @@ note: 承認ゲートの要点は SKILL.md の「最優先の規範」、置き�
 
 置き場所の優先順は **構造 → 説明 → 例 → 文の指示（BP）**。この規範は Tableau 公式（説明に典型的な使い方も書く）より厳しい。説明だけを読むエージェントに使い方が届かない代償は、構造を先にすることで小さくする。
 
-構造のうち書き込むのは calc だけ。名前・hide・role・型・既定集計は書き込まない。rename・hide・role や型の変更は、下流 workbook の参照を壊しうるため。ただしエージェントはこれらをそのまま読む（VizQL Data Service の read-metadata は、名前・role・型・既定集計・説明を返し、hidden のフィールドは既定で返さない）。そのため、誤りは監査で指摘する（inspector の `structure_signals[]` → describer の `structure_findings[]`）。適用は人が Tableau Desktop か Web 編集で行う。監査は下流 workbook での使用を確かめないので、報告でそのことを明記し、適用の前に下流 workbook を確かめるよう伝える。加算できない measure は、既定集計を指摘したうえで、その性質を説明にも書く。
+構造のうち書き込むのは、calc と、数値の物理列の 2 つの属性（既定集計を `Avg` にする、measure を dimension にする）だけ。後者は PDS ごとに承認を得てから書く（下表）。名前・hide・型・dimension → measure・それ以外の既定集計は書き込まない。rename・hide・型の変更は、下流 workbook の参照を壊しうるため。ただしエージェントはこれらをそのまま読む（VizQL Data Service の read-metadata は、名前・role・型・既定集計・説明を返し、hidden のフィールドは既定で返さない）。そのため、誤りは監査で指摘する（inspector の `structure_signals[]` → describer の `structure_findings[]`）。書き込まない種類の適用は、人が Tableau Desktop か Web 編集で行う。監査は下流 workbook での使用を確かめないので、報告でそのことを明記し、適用の前に下流 workbook を確かめるよう伝える。
+
+既定集計と role を書き換えても、既存の workbook のシートは変わらない（シートは pill ごとに集計を持ち、workbook は列の定義を自分の中に複製して持つ）。変わるのは、新しく列を置いたときの集計と、エージェントが読む既定集計・role。名前の規則による目印は誤検出を含むので、指摘を機械的に全件書かない。ユーザーが列ごとに選んだものだけを書く。加算できない measure は、既定集計を指摘したうえで、その性質を説明にも書く。
 
 ## 書き込み方式と承認
 
@@ -32,8 +34,9 @@ note: 承認ゲートの要点は SKILL.md の「最優先の規範」、置き�
 | 対象 | 方式 | 承認 |
 |---|---|---|
 | source 列の説明 | Catalog in-place（REST Update Column）。PDS を作らない・触らない。全下流に `descriptionInherited` として継承 | 自走可（バッチ宣言に含める）。rollback は元値の逆適用 |
-| PDS の field desc・grain | **desc-only Overwrite**（`calcs` を含まない spec のみ。preflight + XML diff ゲート + LUID 検証を通過したときだけ publish） | **バッチ宣言 1 回**で自走可。per-PDS の事前確認は置かない。rollback は `--rollback` |
+| PDS の field desc・grain | **desc-only Overwrite**（`calcs` も `field_properties` も含まない spec のみ。preflight + XML diff ゲート + LUID 検証を通過したときだけ publish） | **バッチ宣言 1 回**で自走可。per-PDS の事前確認は置かない。rollback は `--rollback` |
 | calc 注入 | `CreateNew` で別名 draft（例 `…__augmented`）を作る。draft の preflight は止めずに warnings を返す（埋め込み資格情報を引き継がない等） | draft 作成は自走可。warnings は事後報告に含める。本番反映（promote）は承認必須で、承認後も preflight の block で機械的に止まる |
+| 数値列の既定集計・role（`field_properties`） | Overwrite。preflight + XML diff ゲート（指定した列の指定した属性だけの変更を証明）+ `expected_current` の照合 + LUID 検証 | **PDS ごとに承認必須**。対象列・現在値・変更後の値・根拠の目印を示す。承認後に `--approve-field-properties` を付けて実行する（無ければスクリプトが止める）。バッチでは自走しない。`CreateNew` の draft は自走可だが、下流は draft を見ないので効果の確認用。rollback は `--rollback` |
 | 内容変更を伴う Overwrite（promote 含む） | 破壊的（下流 workbook を巻き込みうる） | **明示要求 + 影響の提示 + ユーザー承認** |
 | workbook（rewirer） | 既定 `CreateNew`（rewired 版）。本番 WB の Overwrite は破壊的 | draft 作成は自走可。本番 Overwrite は承認必須 |
 | Knowledge の BP | Tableau MCP `manage-knowledge-context` のみ。draft は無く、書いた時点で全員に効く | create / update はバッチ宣言 1 回で自走可。ただし点検（参照切れ）で error / unknown が 0 件の項目に限る（機械ゲート）。書き込み前のスナップショットを取り消しの基準として保存し、事後報告に contextId と取り消し手順を載せる。delete は対象を示して承認必須 |

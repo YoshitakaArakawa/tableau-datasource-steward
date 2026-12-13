@@ -19,7 +19,7 @@ PDS をセマンティックレイヤーとして継続メンテする Skill 群
 | `datasource-inspector` | READ | PDS のスキーマ・メタデータ・既存 calc を GraphQL 1 クエリで棚卸しし、整備 gap・構造の目印・信頼の目印（認証・品質警告）を洗い出す |
 | `datasource-describer` | ANALYZE | 列・calc・grain の説明草案と既存 desc の検証（valid / stale / off_format / misplaced）。使い方の文は BP 候補、式にできる比べ方は calc 候補に振り分ける。構造の目印を判定し、hide・rename・role・型・既定集計の指摘を出す |
 | `workbook-calc-prospector` | ANALYZE | 下流 workbook の重複 calc を検出し hoist 候補を出す |
-| `datasource-augmenter` | WRITE | change-set を受けて PDS メタデータを書き込み、機械検証する |
+| `datasource-augmenter` | WRITE | change-set を受けて PDS メタデータ（説明・grain・calc、承認付きで数値列の既定集計と role）を書き込み、機械検証する |
 | `workbook-rewirer` | WRITE | hoist 後の workbook を書き換え（PDS 付け替え + calc 参照差し替え）→ publish → view 描画検証 |
 | `knowledge-curator` | WRITE | Knowledge の BP（global のみ）の台帳管理・同期と、参照切れ・二重定義の点検 |
 
@@ -31,7 +31,8 @@ PDS をセマンティックレイヤーとして継続メンテする Skill 群
 - 列の説明を埋めたい / データ辞書 / grain を書きたい → `datasource-describer`（必要なら先に inspector）
 - 既存の説明が現データに合っているか点検したい → `datasource-describer`（検証モード。inspector が既存 desc・grain を渡す）
 - 説明に紛れた使い方を切り分けたい → `datasource-describer`（検証モードの `misplaced`）
-- フィールドの名前・hide・role・型・既定集計に問題が無いか点検したい / エージェント向けに PDS の構造を見直したい → `datasource-inspector`（`structure_signals[]`）→ `datasource-describer`（`structure_findings[]`）。指摘だけを出し、書き込まない
+- フィールドの名前・hide・role・型・既定集計に問題が無いか点検したい / エージェント向けに PDS の構造を見直したい → `datasource-inspector`（`structure_signals[]`）→ `datasource-describer`（`structure_findings[]`）。ここまでは指摘だけを出し、書き込まない
+- 率や単価の既定集計を `Avg` に直したい / measure になっている ID を dimension にしたい → 上の点検の後、ユーザーが選んだ列だけを `field_properties[]` にして `datasource-augmenter`（PDS ごとに承認。`expected_current` には inspector の `columns[]` の role と `aggregation` を入れる）。それ以外の構造の指摘（rename・hide・型・dimension → measure）は書き込まない
 - 認証済みか・品質警告が付いていないかを見たい → `datasource-inspector`（`trust`）
 - BP を登録・更新したい / BP 台帳を Knowledge と同期したい → `knowledge-curator`
 - BP の参照切れ・説明との二重定義を点検したい → `knowledge-curator`（点検モード）
@@ -65,7 +66,7 @@ PDS をセマンティックレイヤーとして継続メンテする Skill 群
 - 変更対象（name / luid / project）と rollback / 破棄手順
 - 説明の出所（`extracted` / `inferred`）。confidence の低い `inferred` と `conflict: true` を先頭に置き、追認にならないよう確認対象を絞る
 - 承認待ちの修正草案（`audits[]` の原文・修正案・`moved_to`）、BP 候補・calc 候補の件数と代表例
-- 構造の指摘（`structure_findings[]`）を `type` ごとの件数と代表例で示す。書き込んでいないことと、適用は Tableau Desktop か Web 編集で人が行うことを添える。rename・hide・role や型の変更は下流 workbook の参照を壊しうる。この監査は下流 workbook での使用を確かめていないので、そのことを明記し、適用の前に下流 workbook を確かめるよう伝える
+- 構造の指摘（`structure_findings[]`）を `type` ごとの件数と代表例で示す。指摘の段階では書き込んでいないことを添える。書き込めるのは「既定集計を `Avg` にする」と「measure を dimension にする」だけで、ユーザーが列を選び、PDS ごとに承認してから行う。それ以外の適用は Tableau Desktop か Web 編集で人が行う。rename・hide・型の変更は下流 workbook の参照を壊しうる。この監査は下流 workbook での使用を確かめていないので、そのことを明記し、適用の前に下流 workbook を確かめるよう伝える
 - 認証されていない PDS と、品質警告が付いた PDS の一覧（inspector の `trust`）
 - レビュー面（ライブカタログを読み直したレポート）への参照
 

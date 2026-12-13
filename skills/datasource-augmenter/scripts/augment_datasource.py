@@ -158,9 +158,11 @@ def _metadata_columns(txt: str) -> list[dict]:
         rn = re.search(r"<remote-name>(.*?)</remote-name>", body, re.S)
         ln = re.search(r"<local-name>\[(.*?)\]</local-name>", body, re.S)
         lt = re.search(r"<local-type>(.*?)</local-type>", body, re.S)
+        ag = re.search(r"<aggregation>(.*?)</aggregation>", body, re.S)
         out.append({"remote": html.unescape(rn.group(1)) if rn else None,
                     "local_id": html.unescape(ln.group(1)) if ln else None,
-                    "datatype": lt.group(1).strip() if lt else None})
+                    "datatype": lt.group(1).strip() if lt else None,
+                    "aggregation": ag.group(1).strip() if ag else None})
     return out
 
 
@@ -235,6 +237,168 @@ def inject_description(txt: str, field_caption: str, text: str) -> str:
     return txt[:m.start()] + open_tag + _desc_block(text) + body.strip() + "\n  " + close + txt[m.end():]
 
 
+# --- 既定集計と role（field_properties） ----------------------------------------
+# 書けるのは 2 つだけ: 既定集計の変更と、measure → dimension。対象は数値の物理列。
+# 既定集計の値は実物の .tds で綴りを確かめたものに限る（20261213）。
+ALLOWED_AGGREGATIONS = ("Avg",)
+_NUMERIC_DATATYPES = ("integer", "real")
+
+
+class FieldPropertyError(ValueError):
+    """field_properties の spec が不正、または対象列の現状が spec の前提と違う。"""
+
+
+def validate_field_properties(spec: dict) -> list[dict]:
+    """spec の field_properties を検査して返す（無ければ空）。"""
+    props = spec.get("field_properties") or []
+    if not props:
+        return []
+    if not isinstance(props, list) or not all(isinstance(p, dict) for p in props):
+        raise FieldPropertyError("field_properties はオブジェクトの配列で書く")
+    if spec.get("calcs"):
+        raise FieldPropertyError("field_properties と calcs は同じ spec に入れない（別の spec に分ける）")
+    seen: set[str] = set()
+    for p in props:
+        cap = p.get("field_caption")
+        if not cap or not isinstance(cap, str):
+            raise FieldPropertyError(f"field_properties: field_caption が無い: {p!r}")
+        if cap in seen:
+            raise FieldPropertyError(f"field_properties: {cap!r} が重複している")
+        seen.add(cap)
+        agg, role = p.get("aggregation"), p.get("role")
+        if (agg is None) == (role is None):
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: aggregation か role のどちらか一方だけを指定する")
+        if agg is not None and agg not in ALLOWED_AGGREGATIONS:
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: aggregation は {ALLOWED_AGGREGATIONS} のいずれか（{agg!r}）")
+        if role is not None and role != "dimension":
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: role は 'dimension' だけ（measure → dimension）")
+        if "type" in p:
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: type は指定しない（role に合わせてスクリプトが決める）")
+        exp = p.get("expected_current")
+        if not isinstance(exp, dict) or exp.get("role") not in ("measure", "dimension"):
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: expected_current.role（measure / dimension）が要る")
+        exp_agg = exp.get("aggregation")
+        if exp_agg is not None and not isinstance(exp_agg, str):
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: expected_current.aggregation は文字列で書く")
+        if agg is not None and not exp_agg:
+            # 既定集計を上書きするときは、上書きされる値を必ず照合する（Median や Max を
+            # 意図して付けた列を、黙って Avg にしないため）
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: aggregation を書くときは "
+                "expected_current.aggregation（棚卸し時点の既定集計）が要る")
+    return props
+
+
+def _set_attr(tag: str, key: str, value: str) -> str:
+    """<column ...> の開始タグの属性を置き換える。無ければ先頭に足す。
+
+    default-type・semantic-role のような「-key」で終わる別の属性には当てない。
+    """
+    pat = rf"(?<=\s){key}='[^']*'"
+    if re.search(pat, tag):
+        return re.sub(pat, f"{key}='{value}'", tag, count=1)
+    return tag.replace("<column ", f"<column {key}='{value}' ", 1)
+
+
+def _direct_columns_for(root, field: str) -> list:
+    """_columns_for と同じ規則を、datasource 直下の <column> に限って当てる。"""
+    cols = [c for c in root if c.tag == "column"]
+    by_caption = [c for c in cols if c.get("caption") == field]
+    if by_caption:
+        return by_caption
+    return [c for c in cols if c.get("caption") is None and c.get("name") == f"[{field}]"]
+
+
+def apply_field_property(txt: str, prop: dict, orig_txt: str | None = None) -> tuple[str, dict]:
+    """field_properties の 1 件を datasource 直下の <column> の属性に書く。
+
+    <column> が無い列は、型の既定値の殻を合成して指定の属性だけを上書きする。
+    戻り値は (編集後の .tds, 変更の記録)。記録は編集前の値（rollback の控え・報告用）と、
+    書いた属性（set。ゲートと検証が使う）を持つ。現状が expected_current と違えば、
+    監査の後に誰かが直した列なので書かない（FieldPropertyError）。
+    """
+    cap = prop["field_caption"]
+    new = ({"aggregation": prop["aggregation"]} if prop.get("aggregation") is not None
+           else {"role": "dimension", "type": "ordinal"})
+    exp = prop["expected_current"]
+    # 列は XML として読んで決める。datasource 直下の <column> に、検証（_columns_for）と
+    # 同じ規則を当て、ちょうど 1 つに決まったときだけ、その内部名で開始タグを書き換える。
+    # 表示名の文字列一致で最初の <column> を取ると、内部名が別の列の表示名と同じ
+    # PDS（rename で入れ替えた列）で、指定していない列を書き換える。
+    try:
+        root = ET.fromstring(txt.lstrip("\ufeff"))
+    except ET.ParseError as e:
+        raise FieldPropertyError(f"field_properties[{cap!r}]: .tds を読めない: {e}") from e
+    hits = _direct_columns_for(root, cap)
+    if len(hits) > 1:
+        raise FieldPropertyError(
+            f"field_properties[{cap!r}]: 表示名が一致する <column> が {len(hits)} 件あり、1 つに決まらない")
+    m = None
+    if hits:
+        col = hits[0]
+        name = col.get("name") or ""
+        if col.find("calculation") is not None:
+            raise FieldPropertyError(f"field_properties[{cap!r}]: calc は対象外")
+        tags = list(re.finditer(
+            rf"<column\b[^>]*?(?<=\s)name='{re.escape(_xml_escape(name))}'[^>]*?(?=/?>)", txt))
+        if len(tags) != 1:
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: 内部名 {name} の <column> の開始タグが "
+                f"{len(tags)} 件あり、書き換える場所が 1 つに決まらない")
+        m = tags[0]
+        tag = m.group(0)
+        datatype, role, type_ = col.get("datatype"), col.get("role"), col.get("type")
+        agg_attr = col.get("aggregation")
+        # metadata-record は内部名で引く（rename した列は表示名では引けない）
+        meta = next((r for r in _metadata_columns(txt) if r["local_id"] == name[1:-1]), None)
+    else:
+        meta = _lookup_metadata_record(txt, cap)
+        if not meta:
+            hint = _remote_only_matches(txt, cap)
+            raise FieldPropertyError(
+                f"field_properties[{cap!r}]: 列が見つからない（<column> も metadata-record も無い）"
+                + (f"。remote-name だけが一致する列がある。表示名で指定する: {hint}" if hint else ""))
+        datatype, agg_attr = meta["datatype"], None
+        role, type_ = (_column_default_role_type(datatype)
+                       if datatype in _SYNTH_DATATYPES else (None, None))
+        name = f"[{meta['local_id']}]"
+    if datatype not in _NUMERIC_DATATYPES:
+        raise FieldPropertyError(
+            f"field_properties[{cap!r}]: datatype {datatype!r} は対象外（integer / real だけ）")
+    effective_agg = agg_attr or (meta or {}).get("aggregation")
+    current = {"role": role, "aggregation": effective_agg}
+    if exp["role"] != role or (exp.get("aggregation") is not None and effective_agg is not None
+                               and exp["aggregation"].casefold() != effective_agg.casefold()):
+        raise FieldPropertyError(
+            f"field_properties[{cap!r}]: 現状 {current} が expected_current "
+            f"{ {k: exp.get(k) for k in ('role', 'aggregation')} } と違う。棚卸しをやり直す")
+    if role != "measure":
+        raise FieldPropertyError(f"field_properties[{cap!r}]: measure の列だけが対象（現状 {role!r}）")
+    had_column = bool(m)
+    if m and orig_txt is not None:
+        # 同じ実行で説明を載せるために合成した殻は「元には無かった列」として記録する
+        had_column = any(c.get("name") == name for c in ET.fromstring(orig_txt.lstrip("\ufeff"))
+                         if c.tag == "column")
+    before = {"field_caption": cap, "name": name, "had_column": had_column, "datatype": datatype,
+              "role": role, "type": type_, "aggregation": agg_attr,
+              "effective_aggregation": effective_agg, "set": new}
+    if m:
+        new_tag = tag
+        for k, v in new.items():
+            new_tag = _set_attr(new_tag, k, v)
+        return txt[:m.start()] + new_tag + txt[m.end():], before
+    shell = {"datatype": datatype, "name": f"[{_xml_escape(meta['local_id'])}]",
+             "role": role, "type": type_, **new}
+    col = "  <column " + " ".join(f"{k}='{shell[k]}'" for k in sorted(shell)) + " />\n"
+    return _insert_at_datasource_level(txt, col), before
+
+
 def calc_block(idx: int, caption: str, formula: str, datatype: str,
                role: str, type_: str, description: str | None) -> str:
     desc = _desc_block(text=description) if description else ""
@@ -293,8 +457,14 @@ def inject_calcs(txt: str, calcs: list[dict]) -> str:
 
 
 # --- desc-only Overwrite の diff ゲートと、全モード共通の preflight ----------------
-def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
+def desc_only_diff_gate(orig_txt: str, edited_txt: str,
+                        property_edits: list[dict] | None = None) -> dict:
     """publish 前の機械証明: 編集差分が <desc> 関連に限られることを確認する。
+
+    property_edits（apply_field_property の記録）を渡すと、その列の、その属性の変更
+    だけを追加で許す。対象列ごとに「spec が指定した属性だけが、spec の値に変わった」
+    ことを確かめたうえで、その属性を元に戻して全体を比べる（違えば property_mismatch）。
+    元に <column> が無かった対象列は、型の既定値の殻に指定の属性を載せた形だけを許す。
 
     per-PDS の人間承認の代わりになる安全装置。両 XML から (a) すべての <desc> を除去し、
     (b) 除去後に空になった「元に存在しない <column>」（desc だけを載せるために
@@ -332,6 +502,51 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     for rec in _metadata_columns(orig_txt):  # 同名は最初の 1 件（_lookup_metadata_record と同じ）
         if rec["local_id"] is not None:
             local_types.setdefault(f"[{rec['local_id']}]", rec["datatype"])
+    prop_cols, prop_mismatch = [], []
+    for pe in property_edits or []:
+        name, want = pe["name"], pe["set"]
+        prop_cols.append(name)
+        # 書き換えた列が、spec の表示名が指す列であることを元の .tds で確かめ直す
+        o_hit = _direct_columns_for(orig_root, pe["field_caption"])
+        o_rec = _lookup_metadata_record(orig_txt, pe["field_caption"])
+        target = ([c.get("name") for c in o_hit] if o_hit
+                  else [f"[{o_rec['local_id']}]"] if o_rec else [])
+        if target != [name]:
+            prop_mismatch.append(
+                f"{name}: 表示名 {pe['field_caption']!r} が指す列 {target} と違う")
+            continue
+        e_cols = [c for c in edited_root if c.tag == "column" and c.get("name") == name]
+        o_cols = [c for c in orig_root if c.tag == "column" and c.get("name") == name]
+        if len(e_cols) != 1 or len(o_cols) > 1:
+            prop_mismatch.append(f"{name}: datasource 直下の <column> が 1 つに決まらない")
+            continue
+        e_col = e_cols[0]
+        if any(e_col.get(k) != v for k, v in want.items()):
+            prop_mismatch.append(f"{name}: 属性が spec の値 {want} になっていない")
+            continue
+        if o_cols:
+            # 指定の属性を元の値に戻す。ほかの属性・子要素の変更は、下の全体比較が拾う
+            for k in want:
+                if k in o_cols[0].attrib:
+                    e_col.set(k, o_cols[0].get(k))
+                else:
+                    del e_col.attrib[k]
+            continue
+        dtype = local_types.get(name)
+        shell = ({"datatype": dtype, "name": name, **dict(zip(("role", "type"),
+                  _column_default_role_type(dtype))), **want}
+                 if dtype in _NUMERIC_DATATYPES else None)
+        attrs = {k: v for k, v in e_col.attrib.items() if k != "caption"}
+        if shell is None:
+            prop_mismatch.append(f"{name}: 元の metadata-record に数値の列として無い")
+        elif len(e_col) or (e_col.text or "").strip():
+            prop_mismatch.append(f"{name}: 合成した <column> に子要素がある")
+        elif e_col.get("caption") not in (None, name[1:-1]):
+            prop_mismatch.append(f"{name}: caption {e_col.get('caption')!r} が表示名を書き換える")
+        elif attrs != shell:
+            prop_mismatch.append(f"{name}: 合成した <column> の属性 {attrs} が {shell} と違う")
+        edited_root.remove(e_col)
+
     for parent in edited_root.iter():
         for child in list(parent):
             if (child.tag == "column" and len(child) == 0
@@ -361,10 +576,14 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
 
     a = ET.canonicalize(ET.tostring(orig_root, encoding="unicode"))
     b = ET.canonicalize(ET.tostring(edited_root, encoding="unicode"))
-    ok = a == b and not mismatch
+    ok = a == b and not mismatch and not prop_mismatch
     gate = {"ok": ok, "synthesized_desc_columns": synthesized}
     if mismatch:
         gate["synthesized_mismatch"] = mismatch
+    if property_edits:
+        gate["property_columns"] = prop_cols
+    if prop_mismatch:
+        gate["property_mismatch"] = prop_mismatch
     if a != b:
         # 差分の先頭だけをヒントとして残す（全文 diff は out-dir の .tds を読む）
         delta = list(difflib.unified_diff(a.splitlines(), b.splitlines(), lineterm=""))
@@ -541,6 +760,12 @@ def verify_tds(txt: str, spec: dict) -> dict:
                     if want in _ws("".join(desc.itertext())):
                         ok = True
         checks[f"desc:{d['field_caption']}"] = ok
+    for p in spec.get("field_properties") or []:
+        want_attrs = ({"aggregation": p["aggregation"]} if p.get("aggregation") is not None
+                      else {"role": "dimension", "type": "ordinal"})
+        cols = _columns_for(root, p["field_caption"]) if root is not None else []
+        checks[f"prop:{p['field_caption']}"] = bool(cols) and all(
+            col.get(k) == v for col in cols for k, v in want_attrs.items())
     for c in spec.get("calcs", []):
         want = _formula_norm(c["formula"])
         ok = False
@@ -553,6 +778,19 @@ def verify_tds(txt: str, spec: dict) -> dict:
                     ok = True
         checks[f"calc:{c['caption']}"] = ok
     return checks
+
+
+def _props_graphql(fields: list[dict], props: list[dict]) -> dict:
+    """Metadata API の fields から、field_properties の反映を読む（補助の確認）。"""
+    by_name = {f["name"]: f for f in fields}
+    out = {}
+    for p in props:
+        f = by_name.get(p["field_caption"]) or {}
+        got = {"role": f.get("role"), "aggregation": f.get("aggregation")}
+        match = (got["aggregation"] == p["aggregation"] if p.get("aggregation") is not None
+                 else got["role"] == "DIMENSION")
+        out[p["field_caption"]] = {**got, "match": match}
+    return out
 
 
 # --- OAuth saved-credential re-embed --------------------------------------------
@@ -630,6 +868,30 @@ def has_rollback_backup(out_dir: Path, source_luid: str) -> bool:
     return True
 
 
+def record_field_properties_before(out_dir: Path, edits: list[dict]) -> None:
+    """元 PDS に書いた既定集計・role の、編集前の値を rollback.json に控える。
+
+    publish が済んでから呼ぶ（ゲートで止まった実行を「書き換えた」と残さない）。
+    巻き戻しは original.tdsx で戻るので、これは何を何に戻したかの報告用。同じ out-dir
+    への再実行では列ごとに足し、既にある列は最初の値（original.tdsx の状態）を保つ。
+    """
+    path = out_dir / ROLLBACK_META
+    if not edits or not path.exists():
+        return
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    kept = meta.get("field_properties_before") or []
+    seen = {e["name"] for e in kept}
+    meta["field_properties_before"] = kept + [e for e in edits if e["name"] not in seen]
+    path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _rollback_field_properties(out_dir: Path) -> list | None:
+    path = out_dir / ROLLBACK_META
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8")).get("field_properties_before")
+
+
 def rollback_description(out_dir: Path, source_luid: str,
                          current: str | None) -> tuple[str | None, str]:
     """巻き戻しで publish に渡す grain と、その出所を返す。
@@ -682,6 +944,8 @@ def rollback(spec_path: str, out_dir: str) -> None:
                   "published_luid": published.id,
                   "luid_preserved": published.id == spec["source_luid"],
                   "grain_source": desc_source,
+                  # 既定集計・role を書き換えていた場合の、戻した先の値（original.tdsx で戻る）
+                  "field_properties_restored": _rollback_field_properties(Path(out_dir)),
                   "preflight": preflight,
                   # 控えが無い旧 out-dir では元の grain が分からないので null（未検証）
                   "grain_restored": (got == desc) if desc_source == "rollback_meta" else None}
@@ -704,6 +968,9 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--rollback", action="store_true",
                     help="out-dir の original.tdsx を元 PDS へ Overwrite 再 publish して巻き戻す")
+    ap.add_argument("--approve-field-properties", action="store_true",
+                    help="field_properties を含む Overwrite を許す。対象列と変更内容を"
+                         "ユーザーに示して承認を得た後にだけ付ける")
     args = ap.parse_args()
 
     if args.rollback:
@@ -726,7 +993,28 @@ def main():
 
     # desc-only Overwrite: calcs を含まない Overwrite は「準非破壊」経路。
     # 人間の per-PDS 承認の代わりに preflight + diff ゲートで機械的に安全を証明する。
-    desc_only = (mode == "Overwrite") and not spec.get("calcs")
+    out_abort = lambda result: (  # noqa: E731
+        (out / "result.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8"),
+        print("RESULT_JSON:", json.dumps(result, ensure_ascii=False)))
+    try:
+        props = validate_field_properties(spec)
+    except FieldPropertyError as e:
+        out_abort({"mode": mode, "verified": False, "aborted": "field_properties",
+                   "error": str(e)})
+        raise SystemExit(2)
+    # 既定集計と role は意味が変わる変更で、機械的に正否を証明できない。元 PDS を
+    # 書き換える Overwrite は、承認を得たことを示すフラグが無ければ止める（バッチは
+    # このフラグを渡さないので、自走で書き込まれない）。
+    if props and mode == "Overwrite" and not args.approve_field_properties:
+        out_abort({"mode": mode, "verified": False, "aborted": "field_properties_approval",
+                   "field_properties": props,
+                   "error": "field_properties を含む Overwrite は承認が要る。対象列と変更内容を"
+                            "示して承認を得てから --approve-field-properties を付ける"})
+        raise SystemExit(2)
+    desc_only = (mode == "Overwrite") and not spec.get("calcs") and not props
+    # XML diff ゲートを掛ける経路: desc-only Overwrite と、field_properties を含む spec
+    gated = not spec.get("calcs") and (mode == "Overwrite" or bool(props))
 
     oauth_creds = _oauth_credentials(spec)
     oauth_username = oauth_creds.name if oauth_creds else None
@@ -770,6 +1058,15 @@ def main():
         # edits
         for d in spec.get("descriptions", []):
             txt = inject_description(txt, d["field_caption"], d["text"])
+        property_edits = []
+        try:
+            for fp in props:
+                txt, edit = apply_field_property(txt, fp, orig_txt)
+                property_edits.append(edit)
+        except FieldPropertyError as e:
+            out_abort({"mode": mode, "desc_only": desc_only, "preflight": preflight,
+                       "verified": False, "aborted": "field_properties", "error": str(e)})
+            raise SystemExit(2)
         txt = inject_calcs(txt, spec.get("calcs", []))
         (out / "edited.tds").write_text(txt, encoding="utf-8", newline="")
         pre = verify_tds(txt, spec)
@@ -777,10 +1074,10 @@ def main():
             raise SystemExit(f"pre-publish edit incomplete: {pre}")
 
         diff_gate = None
-        if desc_only:
-            diff_gate = desc_only_diff_gate(orig_txt, txt)
+        if gated:
+            diff_gate = desc_only_diff_gate(orig_txt, txt, property_edits)
             if not diff_gate["ok"]:
-                result = {"mode": mode, "desc_only": True, "preflight": preflight,
+                result = {"mode": mode, "desc_only": desc_only, "preflight": preflight,
                           "diff_gate": diff_gate, "verified": False, "aborted": "diff_gate"}
                 (out / "result.json").write_text(
                     json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -810,6 +1107,8 @@ def main():
         pub_mode = (TSC.Server.PublishMode.CreateNew if mode == "CreateNew"
                     else TSC.Server.PublishMode.Overwrite)
         published = publish_tdsx(server, item, str(edited_tdsx), pub_mode, oauth_creds)
+        if mode == "Overwrite":
+            record_field_properties_before(out, property_edits)
 
         # verify round-trip
         ver_tdsx = Path(server.datasources.download(
@@ -824,6 +1123,7 @@ def main():
         # never gates `verified` (calc/desc survival is proven by the .tds round-trip).
         # coverage.undescribed = physical (non-calc) columns still lacking a <desc>.
         calc_seen, coverage = {}, {}
+        props_graphql: dict = {}
         fields = None
         try:
             # Metadata API indexes a fresh publish asynchronously; retry so the check
@@ -835,12 +1135,17 @@ def main():
                                "query($l:String!){publishedDatasources(filter:{luid:$l})"
                                "{upstreamTables{name}"
                                "fields{name description __typename "
-                               "... on ColumnField{dataType upstreamColumns{luid}}}}}",
+                               "... on ColumnField{dataType role aggregation "
+                               "upstreamColumns{luid}}}}}",
                                {"l": published.id}).get("publishedDatasources") or []
                 if pubs and pubs[0]["fields"]:
                     fields = pubs[0]["fields"]
                     upstream_tables = {t["name"] for t in pubs[0].get("upstreamTables") or []}
-                    break
+                    # Overwrite では直前の値が索引に残る。field_properties があるときは、
+                    # 新しい値が見えるまで（見えなければ最後まで）読み直す
+                    props_graphql = _props_graphql(fields, props)
+                    if all(v["match"] for v in props_graphql.values()):
+                        break
                 if _attempt < 4:
                     time.sleep(15)
         except Exception as e:  # transient: don't fail the run
@@ -899,6 +1204,10 @@ def main():
             "preflight": preflight,
             "diff_gate": diff_gate,
             "roundtrip_checks": post,
+            # 編集前の値と書いた属性（field_properties があるときだけ）
+            "field_properties": property_edits or None,
+            # Metadata API から見た反映（索引の遅延に左右されるので verified には含めない）
+            "field_properties_graphql": props_graphql or None,
             "calc_registered_graphql": calc_seen,
             "coverage": coverage,
             "datasource_description_check": ds_desc_check,
