@@ -369,12 +369,24 @@ def preflight_republish(server, source_luid: str, oauth_username: str | None = N
         flow_luids = {f["luid"] for f in flows}
         if flow_luids:
             # flow run の一覧はページングされる。全ページ読まないと実行中の run を見落とす。
-            runs = rest_get_all(server, "flows/runs", "flowRuns", "flowRuns")
+            # サイト全件は数千件になるので、upstream flow の run だけをサーバー側で絞る
+            # （filter=flowId:eq / flowId:in。20261213 実測）。status の filter は flowId:in と
+            # 併記すると解釈に失敗するので、status は手元で見る。
+            ids = sorted(flow_luids)
+            flt = f"flowId:eq:{ids[0]}" if len(ids) == 1 else f"flowId:in:[{','.join(ids)}]"
+            try:
+                runs = rest_get_all(server, "flows/runs", "flowRuns", "flowRuns",
+                                    params={"filter": flt})
+            except RuntimeError:
+                # filter を受け付けないサーバーでは、全件を読んで手元で絞る
+                runs = rest_get_all(server, "flows/runs", "flowRuns", "flowRuns")
+            # run の status は Pending / InProgress / Success / Failed / Cancelled
             active = [r for r in runs
                       if r.get("flowId") in flow_luids
-                      and r.get("status") in ("InProgress", "Pending", "Queued")]
+                      and r.get("status") in ("InProgress", "Pending")]
             if active:
                 _fail(f"実行中の upstream flow run: {[r.get('id') for r in active]}")
+            # tasks/runFlow はページングしない（pageSize を無視して全件を返す。20261213 実測）
             tasks = (_rest_get(server, "tasks/runFlow").get("tasks", {}) or {}).get("task", [])
             next_runs = [t.get("flowRun", {}).get("schedule", {}).get("nextRunAt")
                          for t in tasks

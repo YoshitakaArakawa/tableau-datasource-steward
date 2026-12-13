@@ -27,7 +27,7 @@ note: 承認ゲートの要点は SKILL.md の「最優先の規範」、置き�
 
 ## 書き込み方式と承認
 
-前提: Data Management（Catalog）が有効なサイト。
+前提は経路ごとに違う。source 列の説明（REST Update Column）は Data Management が要る。.tds 編集 + republish は Data Management を要しない。ただし、どの経路も読取と検証に Metadata API を使うので、Tableau Cloud では Data Management、Tableau Server では管理者による Metadata API の有効化が要る。
 
 | 対象 | 方式 | 承認 |
 |---|---|---|

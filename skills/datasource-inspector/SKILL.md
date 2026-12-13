@@ -40,9 +40,9 @@ description: Published Data Source のスキーマとメタデータを読み取
 |---|---|
 | `key_visible` | ID / key らしい名前（`order_id`、`Customer Key`、`顧客ID` 等）が表示されている |
 | `key_as_measure` | ID / key らしい名前が measure になっている |
-| `date_as_string` | 日付・時刻らしい名前が文字列型。語 `date` / `time` / `timestamp` / `datetime` を含む、末尾の語が `at` / `day`（`created_at`）、`日付`・`日時`・`年月`・`時刻` を含む、`日` で終わる（`曜日` で終わるものは除く） |
+| `date_as_string` | 日付・時刻らしい名前が文字列型。語 `date` / `time` / `timestamp` / `datetime` を含む、末尾の語が `at` / `day`（`created_at`）、`日付`・`日時`・`年月`・`時刻` を含む、`日` で終わる（`曜日`・`休日`・`平日`・`祝日`・`土日` で終わるものは除く）、区切りの無い 1 語が `date` / `datetime` / `timestamp` で終わる（`ORDERDATE`。`update`・`candidate` などの英単語は除く） |
 | `nonadditive_sum` | 率・単価・平均らしい名前の既定集計が Sum。語 `rate` / `ratio` / `percent` / `pct` / `avg` / `average` / `mean` / `median`、`unit price`、`%`、`率`・`割合`・`単価`・`平均` を含む |
-| `technical_name` | データベースの列名そのままの snake_case（すべて小文字かすべて大文字で、`_` を 1 つ以上含む） |
+| `technical_name` | データベースの列名そのままの snake_case（すべて小文字かすべて大文字で、`_` を 1 つ以上含み、英字を含む語が 2 つ以上ある。`FY_24` は当たらない） |
 | `duplicate_name` | NFKC で互換文字をそろえ、空白・`_`・`-` を除いて大文字小文字を無視すると同名のフィールドがある |
 | `duplicate_formula` | 空白と大文字小文字を除くと formula が同一の calc がある |
 
