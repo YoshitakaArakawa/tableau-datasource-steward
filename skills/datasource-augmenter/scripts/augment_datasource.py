@@ -87,6 +87,17 @@ def _xml_escape(text: str) -> str:
                 .replace("'", "&apos;").replace('"', "&quot;"))
 
 
+def _xml_attr_escape(text: str) -> str:
+    """属性値用の escape。改行とタブを文字参照にする。
+
+    XML パーサは属性値の生の改行・タブを空白に正規化する。複数行の formula を
+    そのまま属性に入れると 1 行につながり、`//` コメントが後続の式まで飲み込む。
+    文字参照（&#10; 等）にすれば正規化されず、改行のまま読まれる。
+    """
+    return (_xml_escape(text).replace("\r", "&#13;").replace("\n", "&#10;")
+            .replace("\t", "&#9;"))
+
+
 def _desc_block(text: str, indent: str = "  ") -> str:
     return (f"\n{indent}  <desc>\n{indent}    <formatted-text>\n"
             f"{indent}      <run>{_xml_escape(text)}</run>\n"
@@ -178,7 +189,7 @@ def calc_block(idx: int, caption: str, formula: str, datatype: str,
     return (
         f"  <column caption='{_xml_escape(caption)}' datatype='{datatype}' "
         f"name='{name}' role='{role}' type='{type_}'>\n"
-        f"    <calculation class='tableau' formula='{_xml_escape(formula)}' />"
+        f"    <calculation class='tableau' formula='{_xml_attr_escape(formula)}' />"
         f"{desc}\n  </column>\n"
     )
 
