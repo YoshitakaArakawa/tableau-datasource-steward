@@ -151,8 +151,9 @@ def _auth_precheck() -> None:
                        capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit(
-            "auth precheck failed: cached session が無いか失効。先に signed_in_server() で"
-            f"サインインしてから再実行する。\n{r.stdout.strip()}")
+            "auth precheck failed: OAuth なら cached session が無いか失効。先に signed_in_server() で"
+            "サインインしてから再実行する。PAT なら PAT_NAME / PAT_VALUE と失効を確かめる。"
+            f"\n{r.stdout.strip()}\n{r.stderr.strip()}")
 
 
 def _schema_names(out_dir: Path, pds_luid: str) -> set[str] | None:

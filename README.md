@@ -62,7 +62,7 @@ Tableau の Published Data Source は、実質的に組織のセマンティッ�
 
 | ファイル | 役割 |
 |---|---|
-| `scripts/tableau_auth.py` | OAuth (PKCE) サインイン。`status` サブコマンドで接続前チェック |
+| `scripts/tableau_auth.py` | サインイン（既定 OAuth (PKCE)、`STEWARD_AUTH=pat` で PAT）。`status` サブコマンドで接続前チェック |
 | `scripts/metadata_api.py` | Metadata API (GraphQL) クライアント。読取の主経路 |
 | `scripts/batch_augment.py` | 整備バッチの orchestrator（コスト見積もり / 一括実行・再開） |
 | `scripts/metadata_report.py` | 反映結果のレビュー用 HTML レポート生成（読取専用） |
@@ -115,9 +115,22 @@ work/
 
 ### 3. サインインを確かめる
 
-認証は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインで、静的トークンを持ちません。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
+サインイン方式は 2 つあり、`.env`（または環境変数）の `STEWARD_AUTH` で選びます。
 
-接続状態は、Claude に「steward の準備を確認して」と頼むと `tableau_auth.py status` で確かめます。
+| 方式 | 選び方 | 特徴 |
+|---|---|---|
+| OAuth（既定） | `STEWARD_AUTH=oauth`、または PAT 変数が無いとき | ブラウザサインイン。静的トークンを持たない。Tableau Cloud で動作確認済み |
+| PAT | `STEWARD_AUTH=pat`、または `PAT_NAME` と `PAT_VALUE` が両方あるとき | REST API の公式なサインイン方式。ブラウザ不要 |
+
+**OAuth** は OAuth 2.0 (Authorization Code + PKCE) のブラウザサインインです。初回の Tableau API 呼び出しでブラウザが開きます。セッションはユーザー単位のディレクトリ（Windows は `%LOCALAPPDATA%/tableau-datasource-steward`、それ以外は `~/.config/tableau-datasource-steward`）にキャッシュされ、プロジェクトやプラグインのディレクトリには書かれません。置き場所は環境変数 `STEWARD_AUTH_CACHE_DIR` で変えられます。
+
+この OAuth フローは、[REST API の認証ドキュメント](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_concepts_auth.htm)に載っている方式ではありません。Tableau Server では動作を確かめていません。Tableau Server で使うとき、非対話で実行するとき、OAuth フローが動かなくなったときは PAT を使ってください。
+
+**PAT**（Personal Access Token）は、Tableau のアカウント設定で発行したトークンの名前と値を `.env` の `PAT_NAME` / `PAT_VALUE` に入れて使います。変数名は同梱の `.mcp.json.template` と同じです。スクリプトは実行のたびにサインインし、終了時にサインアウトします。トークンもセッションもディスクにキャッシュしません。同じ PAT で再びサインインすると、Tableau は前のセッションを無効にします。そのため、同じ PAT を使う実行を並行させないでください。
+
+Connected App / Unified Access Token の JWT サインインは実装していません。
+
+接続状態は、Claude に「steward の準備を確認して」と頼むと `tableau_auth.py status` で確かめます。出力の `mode:` が使われる方式です。PAT のときは実際にサインインとサインアウトをして確かめます。
 
 ### 4. Tableau MCP（読取系の一部で併用）
 
