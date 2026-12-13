@@ -43,7 +43,7 @@ Tableau Knowledge の Business Preference（BP）を、台帳・同期・点検�
   - `create`: `manage-knowledge-context`（`action: create`, `name`, `statements: [{statement}, ...]`, `isGlobal: true`）
   - `update`: `manage-knowledge-context`（`action: update`, `contextId`）。`fields` に応じて `statements` / `name`（`new_name` の値）を渡す。`statements` は全件置換で、statementId は全件振り直される（文面が同じ statement も新しい id になる）。`statements` を省けば文面は保たれる
   - `pull`: 書き込まない。Knowledge 側の編集（`fields`）を台帳に取り込む（write-back で反映）
-  - `blocked`: 書き込まない。点検の error / unknown を直してから次回に回す
+  - `blocked`: 書き込まない。`findings` の理由を直してから次回に回す。点検の error / unknown は参照を直し、`limit_exceeded` は `name` か statement を上限まで縮める（分けられる判断は別の item に分ける）
   - `conflict` / `recreate` / `orphan` / `invalid`: 書き込まない。報告で判断を仰ぐ。Knowledge は同じ name の context を拒否しないので、create や改名で name が既存 context と重なる項目も `conflict` になる。`orphan` の削除は承認後だけ。`invalid` は Knowledge 側の名前か文面が空の context
 - [ ] 書き込みの後に、before と同じ引数（`isGlobal: true`, `limit: 100`, `graphId`）でもう一度 `list` して `knowledge_snapshot_after.json` に保存し、`plan --ledger <台帳> --snapshot <after> --check <check.json> --out <plan_after.json> --write-back` で台帳に `context_id` と同期済みの値（`synced_*`）を記録する。このとき create / update した項目が `unchanged` になっていることを確かめる。`pull` で文面を取り込んだ項目は、次回の `plan` の前に `check` をやり直す（文面が変わったので、やり直すまで `blocked` になる）
 - [ ] 台帳の変更は利用者のリポジトリ側の差分として残す（commit は利用者が判断する）

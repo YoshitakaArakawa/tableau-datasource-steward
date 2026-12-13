@@ -803,7 +803,7 @@ def main():
     p.add_argument("--ledger", required=True)
     p.add_argument("--snapshot", action="append", required=True, help="複数可（分けて読んだ list）")
     p.add_argument("--check", required=True,
-                   help="台帳に対する check の結果（機械ゲート）。error / unknown・未点検・点検後の変更がある項目を blocked にする")
+                   help="台帳に対する check の結果（機械ゲート）。error / unknown・未点検・点検後の変更・書き込み上限の超過がある項目を blocked にする")
     p.add_argument("--max-check-age-hours", type=float, default=DEFAULT_MAX_CHECK_AGE_HOURS,
                    help="点検に使ったカタログの古さの上限（時間）。超えたら全項目を blocked にする")
     p.add_argument("--out", required=True)
