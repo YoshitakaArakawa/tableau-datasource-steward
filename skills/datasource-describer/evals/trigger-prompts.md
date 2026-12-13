@@ -14,6 +14,8 @@ note: description・本文の修正時に fresh session で全プロンプトを
 - 既存の説明が現データに合っているか点検して
 - datasource の説明欄に build メモが入っているので grain に直したい
 - 列の説明に使い方が混ざっていないか見て、Business Preference に回すべき文を切り分けて
+- inspector が拾った ID 列のうち、hide すべきものを判断して
+- 率の列の既定集計が Sum になっているので、直すべきフィールドを洗い出して
 
 ## 起動すべきでない（should not fire）
 

@@ -20,7 +20,8 @@
 | ファイル | 役割 |
 |---|---|
 | `scripts/tableau_auth.py` | サインイン。`signed_in_server()`。既定は OAuth (PKCE) でセッションをユーザー単位のディレクトリにキャッシュする。`STEWARD_AUTH=pat` のときだけ PAT（`STEWARD_PAT_NAME` / `STEWARD_PAT_VALUE`、https の `SERVER` 必須）を使い、キャッシュせず終了時にサインアウトする。変数名を Tableau MCP の `PAT_NAME` / `PAT_VALUE` と分けているのは、両者が同じトークンを取り違えて共有しないため。`logout` はモードによらず OAuth のキャッシュを消す。`status` サブコマンドが機械前チェック（exit 0 = サインイン可能）。`.env` は作業ディレクトリから親へ探す |
-| `scripts/metadata_api.py` | Metadata API (GraphQL) client。`graphql(server, query, vars)` |
+| `scripts/metadata_api.py` | Metadata API (GraphQL) client。`graphql(server, query, vars)`。サイト全体の一覧は `graphql_paged()` で `*Connection` を cursor で最後まで読む |
+| `scripts/rest_api.py` | REST 一覧の全ページ取得。`rest_get_all(server, path, collection, item)`。`pagination.totalAvailable` まで `pageNumber` を進める |
 | `scripts/batch_augment.py` | メタデータ整備バッチの orchestrator。`estimate` / `run` |
 | `scripts/metadata_report.py` | 成果物レビュー面の生成（読取専用） |
 

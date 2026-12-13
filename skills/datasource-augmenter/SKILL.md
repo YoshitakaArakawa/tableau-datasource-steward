@@ -22,15 +22,19 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 
 ## publish ポリシー
 
+- **preflight は全モードで自動実行する**。判定内容は次の 2 つ。
+  - 接続: `embedPassword=true` の接続があれば block（republish は connection を作り直し、埋め込み資格情報を失うと extract を更新できない）。例外は spec の `connection_credentials.oauth_username` で OAuth 再 embed を明示した場合で、接続の userName 一致を検証して続行する。
+  - upstream flow: 実行中の run があれば block（データ巻き戻り防止）。次回スケジュール実行が近ければ warning。
+  - Overwrite（desc-only・calc 込みとも）は block で中止する。CreateNew は元 PDS を書き換えないため、接続の判定だけを warnings に出して止めない（draft は資格情報を embed し直さない限りリフレッシュできない）。`--rollback` は壊れた状態からの出口なので止めず、同じ判定の結果を warnings に出して続行する。資格情報を embed し直せなかった巻き戻しは `credentials_dropped: true` と exit code 2 を返すので、接続の資格情報を設定し直すよう報告する。warnings に実行中の flow が出たら、巻き戻しの報告に必ず含める。
 - **desc-only Overwrite（spec に `calcs` が無い Overwrite）は準非破壊**。スクリプトが自動で次の安全装置を適用し、すべて通過したときだけ publish する。per-PDS の人間承認は不要（承認は**バッチ単位で 1 回**、事後報告に集約）。
-  - preflight: `embedPassword=true` の接続があれば中止（republish は connection を作り直すため）。例外は spec の `connection_credentials.oauth_username` で OAuth 再 embed を明示した場合で、接続の userName 一致を検証して続行する。実行中の upstream flow run があれば中止（データ巻き戻り防止）。次回スケジュール実行が近ければ warning。
+  - preflight（上記）
   - XML diff ゲート: 編集差分が `<desc>`（と desc を載せるための合成 `<column>` 殻）に限られることを canonical XML 比較で publish 前に機械証明。それ以外の差分が 1 つでもあれば publish せず中止。
   - LUID 検証: Overwrite は「名前 + プロジェクト」一致で LUID を保持する。別 LUID になったら失敗として扱う（`luid_preserved`）。
 - **CreateNew は calc 注入の既定**。別名 draft（例 `…__augmented`）を作り、元を壊さない。本番への反映（promote / calc 込み Overwrite）は**明示要求 + 下流影響の提示 + ユーザー承認**がそろったときのみ。
 - **grain は publish 時にしか設定できない**。Overwrite で spec に `datasource.description` が無ければ既存 grain を読んで引き継ぐ（消さない）。
 - **OAuth コネクタ（BigQuery / Google Drive 等）の republish は embed 済み資格情報を失う**。spec の `connection_credentials.oauth_username` を指定すると、publish 時に実行ユーザーの Saved Credential を embed し直し（生トークンは API に流れない）、publish 後に `embed_check` で維持を検証して `verified` の合否に含める。前提・制約は [references/change-set-format.md](references/change-set-format.md) を参照。
-- **発行の経路は `publish_tdsx()` 1 か所に閉じる**。XML 編集・ゲート・検証はその外側に置く。公式 Tableau MCP に datasource の発行ツールが提供されたら（20261122 時点では無い）、この関数だけを差し替え、ゲートと検証は残す。差し替え先が grain（`item.description`）と OAuth の資格情報（`creds`）を受け取れることを先に確かめる。
-- **巻き戻し**: republish 経路は `--rollback`（保全済み `original.tdsx` を Overwrite 再 publish）、source 列経路は `rollback` サブコマンド（記録済みの元値へ逆適用）、CreateNew draft は `cleanup_drafts.py`（ガード付き削除）。
+- **発行の経路は `publish_tdsx()` 1 か所に閉じる**。XML 編集・ゲート・検証はその外側に置く。公式 Tableau MCP の `publish-datasource` は使わない。grain（description）と接続の資格情報を渡す引数が無く、OAuth の Saved Credential を publish 時に embed し直せないため。
+- **巻き戻し**: republish 経路は `--rollback`（保全済み `original.tdsx` を Overwrite 再 publish し、grain を `rollback.json` の編集前の値に戻す）、source 列経路は `rollback` サブコマンド（記録済みの元値へ逆適用）、CreateNew draft は `cleanup_drafts.py`（ガード付き削除）。
 
 ## スコープ
 
@@ -75,11 +79,11 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - [ ] spec を読み、経路を判定：source 列の説明だけなら in-place、それ以外は republish
 - [ ] （source 列経路）`resolve` で 1:1 対応と addressable を確認 → `apply`。verify は REST 直読で即時確定
 - [ ] （republish 経路）spec の `mode`・`source_luid`・`target.new_name`（CreateNew 時必須）を検証。**calc を含む Overwrite だけ**は下流影響を提示し承認を取得
-- [ ] `augment_datasource.py` を実行（download → 編集 → preflight / diff ゲート（desc-only 時）→ publish → 再 DL 検証）
+- [ ] `augment_datasource.py` を実行（preflight → download → 編集 → diff ゲート（desc-only 時）→ publish → 再 DL 検証）。CreateNew では `preflight.warnings` を事後報告に含める
 - [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認
 - [ ] 検証 NG なら out-dir の `edited.tds` / `verified.tds` を読み、原因（caption 不一致・formula 構文・survive せず）を切り分け。必要なら `--rollback` で巻き戻す
 
-スクリプトは編集前 `original.tdsx` を必ず保存する（rollback 用）。
+スクリプトは編集前の `original.tdsx` と `rollback.json`（編集前の grain）を必ず保存する（rollback 用）。
 
 ## XML 編集の要点
 
@@ -94,7 +98,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 ## 検証の注意
 
 - 検証の失敗は握り潰さず result に出す。
-- desc・calc の survive は再 DL した `.tds` の round-trip が正。GraphQL（calc 登録・coverage）はカタログのインデックス依存で 1 テンポ遅れることがあり、`verified` の合否には含めない。MCP `get-datasource-metadata` も calc を formula / description 付きで列挙するが、同じくインデックス反映後に見えるため即時検証には使わない。
+- desc・calc の survive は再 DL した `.tds` の round-trip が正。照合は列単位で行う（desc は対象列の `<desc>`、calc は caption 一致の列の `<calculation>` formula）。GraphQL（calc 登録・coverage）はカタログのインデックス依存で 1 テンポ遅れることがあり、`verified` の合否には含めない。MCP `get-datasource-metadata` も calc を formula / description 付きで列挙するが、同じくインデックス反映後に見えるため即時検証には使わない。
 - **grain（datasource.description）は `.tds` に乗らない**カタログ属性。publish 後に `datasources.get_by_id(luid).description` を再 query して一致を検証する（`datasource_description_check`）。
 - **カバレッジ**: GraphQL は論理テーブル自体を ColumnField として数える（名前が upstream テーブル名と一致し upstream 列を持たない擬似列）。coverage は擬似列を分母から除外し、除外分を `pseudo_table_fields_excluded` に出す。coverage は情報提供で `verified` の合否には含めない（部分整備は正当なユースケース）。
 - source 列経路の verify は REST 直読で即時確定する。Catalog / MCP（`descriptionInherited`）への露出はインデックス反映後（目安 15〜60 秒）。
@@ -113,6 +117,6 @@ OAuth 2.0 (Authorization Code + PKCE)。プラグイン直下の `${CLAUDE_PLUGI
 
 | スクリプト | 役割 |
 |---|---|
-| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入）→ publish → 再 DL 検証を一気通貫実行。desc-only Overwrite では preflight + diff ゲートを自動適用。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
+| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite は block、CreateNew と `--rollback` は warning のみ）、diff ゲートは desc-only Overwrite で自動適用。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
 | `scripts/update_source_column_descs.py` | source 列の Catalog description を in-place 更新。`resolve`（1:1 対応と addressable の解決）/ `apply`（元値を記録して反映・REST 直読 verify）/ `rollback`（元値へ逆適用） |
 | `scripts/cleanup_drafts.py` | CreateNew draft のガード付き削除。result.json の `published_luid` または LUID 指定を入力に、name 接尾辞 ∧ project の両ガードを通過したものだけ削除。既定 dry-run、実削除は `--execute` |

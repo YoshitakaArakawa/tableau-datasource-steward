@@ -21,7 +21,9 @@ note: 承認ゲートの要点は SKILL.md の「最優先の規範」、置き�
 2. **依存は一方向**: コンテキストはメタデータを名前で参照してよい。メタデータはコンテキストを参照しない。
 3. **一か所で定義する**: 同じ語を両方の層で定義しない。
 
-置き場所の優先順は **構造 → 説明 → 例 → 文の指示（BP）**。この規範は Tableau 公式（説明に典型的な使い方も書く）より厳しい。説明だけを読むエージェントに使い方が届かない代償は、構造を先にすることで小さくする。既定の集計は扱わない（VizQL Data Service のクエリでは集計関数をクライアントが選ぶ）。加算できない measure は、その性質を説明に書く。
+置き場所の優先順は **構造 → 説明 → 例 → 文の指示（BP）**。この規範は Tableau 公式（説明に典型的な使い方も書く）より厳しい。説明だけを読むエージェントに使い方が届かない代償は、構造を先にすることで小さくする。
+
+構造のうち書き込むのは calc だけ。名前・hide・role・型・既定集計は書き込まない。rename・hide・role や型の変更は、下流 workbook の参照を壊しうるため。ただしエージェントはこれらをそのまま読む（VizQL Data Service の read-metadata は、名前・role・型・既定集計・説明を返し、hidden のフィールドは既定で返さない）。そのため、誤りは監査で指摘する（inspector の `structure_signals[]` → describer の `structure_findings[]`）。適用は人が Tableau Desktop か Web 編集で行う。監査は下流 workbook での使用を確かめないので、報告でそのことを明記し、適用の前に下流 workbook を確かめるよう伝える。加算できない measure は、既定集計を指摘したうえで、その性質を説明にも書く。
 
 ## 書き込み方式と承認
 
@@ -31,7 +33,7 @@ note: 承認ゲートの要点は SKILL.md の「最優先の規範」、置き�
 |---|---|---|
 | source 列の説明 | Catalog in-place（REST Update Column）。PDS を作らない・触らない。全下流に `descriptionInherited` として継承 | 自走可（バッチ宣言に含める）。rollback は元値の逆適用 |
 | PDS の field desc・grain | **desc-only Overwrite**（`calcs` を含まない spec のみ。preflight + XML diff ゲート + LUID 検証を通過したときだけ publish） | **バッチ宣言 1 回**で自走可。per-PDS の事前確認は置かない。rollback は `--rollback` |
-| calc 注入 | `CreateNew` で別名 draft（例 `…__augmented`）を作る | draft 作成は自走可。本番反映（promote）は承認必須 |
+| calc 注入 | `CreateNew` で別名 draft（例 `…__augmented`）を作る。draft の preflight は止めずに warnings を返す（埋め込み資格情報を引き継がない等） | draft 作成は自走可。warnings は事後報告に含める。本番反映（promote）は承認必須で、承認後も preflight の block で機械的に止まる |
 | 内容変更を伴う Overwrite（promote 含む） | 破壊的（下流 workbook を巻き込みうる） | **明示要求 + 影響の提示 + ユーザー承認** |
 | workbook（rewirer） | 既定 `CreateNew`（rewired 版）。本番 WB の Overwrite は破壊的 | draft 作成は自走可。本番 Overwrite は承認必須 |
 | Knowledge の BP | Tableau MCP `manage-knowledge-context` のみ。draft は無く、書いた時点で全員に効く | create / update はバッチ宣言 1 回で自走可。ただし点検（参照切れ）で error / unknown が 0 件の項目に限る（機械ゲート）。書き込み前のスナップショットを取り消しの基準として保存し、事後報告に contextId と取り消し手順を載せる。delete は対象を示して承認必須 |

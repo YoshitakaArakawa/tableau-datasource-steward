@@ -49,8 +49,8 @@ Tableau の Published Data Source は、実質的に組織のセマンティッ�
 | Skill | 系統 | 役割 |
 |---|---|---|
 | `steward` | 入口 | どの Skill をどの順で使うかの判断、複数 Skill をまたぐワークフロー、承認ゲート・出力先・報告の規範 |
-| `datasource-inspector` | READ | PDS の現状棚卸し（列・既存 calc・grain・説明カバレッジ） |
-| `datasource-describer` | ANALYZE | 説明草案の生成、既存説明の検証（valid / stale / misplaced）、使い方の文を BP 候補へ振り分け |
+| `datasource-inspector` | READ | PDS の現状棚卸し（列・既存 calc・grain・説明カバレッジ）、構造を見直す候補と認証・品質警告の検出 |
+| `datasource-describer` | ANALYZE | 説明草案の生成、既存説明の検証（valid / stale / misplaced）、使い方の文を BP 候補へ振り分け、構造の指摘（hide・rename・role・型・既定集計） |
 | `workbook-calc-prospector` | ANALYZE | 下流 workbook の重複 calc 検出 |
 | `datasource-augmenter` | WRITE | change-set の注入・publish・round-trip 検証 |
 | `workbook-rewirer` | WRITE | 下流 workbook の PDS 付け替え・calc 参照差し替え・view 描画検証 |
@@ -87,7 +87,11 @@ draft には `…__augmented` / `…__rewired` のような接尾辞を付け、
 
 - Claude Code
 - [uv](https://docs.astral.sh/uv/)（Python 3.10 以上）。同梱スクリプトは `uv run` で実行し、依存（`tableauserverclient` / `python-dotenv` / `requests`）は各スクリプト冒頭の inline metadata から自動で入ります
-- Tableau Server / Tableau Cloud のサイト。メタデータ整備（Catalog への書き込み・説明継承）には Data Management (Catalog) の有効化が必要です
+- Tableau Server / Tableau Cloud のサイトで、Metadata API が使えること。整備の起点になる読取（inspector など）が Metadata API を使うので、実質すべての Skill の前提です
+  - Tableau Cloud: Metadata API 自体に Data Management が要ります（Tableau Cloud 2026 年 10 月リリース以降。それ以前から Data Management なしで使っているサイトは 2027 年 6 月まで継続可）。したがって Cloud では Data Management が全体の前提です
+  - Tableau Server: Metadata API に Data Management は不要です。ただしサーバー管理者が `tsm maintenance metadata-services enable` で有効化しておく必要があります
+  - source 列の説明の書き込み（REST の Update Column）は、Cloud / Server とも Data Management が必要です
+  - 出典: [Metadata API の開始方法](https://help.tableau.com/current/api/metadata_api/en-us/docs/meta_api_start.html)、[REST API の Metadata メソッド](https://help.tableau.com/current/api/rest_api/en-us/REST/rest_api_ref_metadata.htm)（20261213 確認）
 
 ### 1. プラグインを入れる
 

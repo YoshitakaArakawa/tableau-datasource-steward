@@ -10,7 +10,7 @@
 
 Knowledge への書き込みは行わない（書き込みは Tableau MCP の manage-knowledge-context）。
 本スクリプトは決定的に判定できる部分だけを担う。BP は global スコープだけを扱う
-（現行の Knowledge は global の BP しか設定できない）。
+（ノード単位の配置は、サイトで許可されていなければ書き込みが 403 で拒否される）。
 
 subcommands:
     init   Knowledge のスナップショットから台帳を作る（台帳が無いとき）
@@ -63,6 +63,10 @@ WORD_EDGE_R = r"(?![A-Za-z0-9_])"
 DEFAULT_MAX_CHECK_AGE_HOURS = 24
 # name の kind 接頭辞（"Term: ..."）
 KIND_PREFIX = re.compile(r"^(Usage|Term|Method|Cross-source metric):\s")
+# manage-knowledge-context が受け付ける上限（超えると呼び出しが拒否される）
+MAX_NAME_CHARS = 1000
+MAX_STATEMENT_CHARS = 10000
+MAX_STATEMENTS_PER_CONTEXT = 100
 
 
 def is_glob(name: str) -> bool:
@@ -95,6 +99,20 @@ def set_statements(it: dict, statements: list[str]) -> None:
         it["statement"] = statements[0]
 
 
+def limit_violations(it: dict) -> list[str]:
+    """Knowledge の書き込み上限を超える点を列挙する。超えたまま同期すると書き込みが拒否される。"""
+    out = []
+    name, statements = item_name(it), item_statements(it)
+    if len(name) > MAX_NAME_CHARS:
+        out.append(f"name が {len(name)} 文字（上限 {MAX_NAME_CHARS}）")
+    if len(statements) > MAX_STATEMENTS_PER_CONTEXT:
+        out.append(f"statements が {len(statements)} 件（上限 {MAX_STATEMENTS_PER_CONTEXT}）")
+    for i, s in enumerate(statements):
+        if len(s) > MAX_STATEMENT_CHARS:
+            out.append(f"statements[{i}] が {len(s)} 文字（上限 {MAX_STATEMENT_CHARS}）")
+    return out
+
+
 def load_ledger(path: str) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     names = []
@@ -103,6 +121,12 @@ def load_ledger(path: str) -> dict:
             raise SystemExit(f"ledger item lacks name/statements: {json.dumps(it, ensure_ascii=False)[:200]}")
         if it.get("scope", "global") != "global":
             raise SystemExit(f"global 以外の scope は扱わない: {item_name(it)}")
+        over = limit_violations(it)
+        if over:
+            # 止めない。Knowledge から取り込んだ長い文面でも台帳を開けるようにし、
+            # 書き込みだけを plan の機械ゲート（gate_reasons）で止める
+            print(f"[ledger] WARNING: Knowledge の上限を超える item: {item_name(it)[:80]!r}: "
+                  + " / ".join(over), file=sys.stderr)
         names.append(item_name(it))
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
@@ -172,8 +196,8 @@ def _repo_modules():
     else:
         raise RuntimeError("plugin-root scripts/ (with tableau_auth.py) not found")
     from tableau_auth import signed_in_server  # noqa: E402  (OAuth or PAT)
-    from metadata_api import graphql  # noqa: E402
-    return signed_in_server, graphql
+    from metadata_api import graphql, graphql_paged  # noqa: E402
+    return signed_in_server, graphql, graphql_paged
 
 
 LIST_Q = ("query($first:Int!,$after:String){publishedDatasourcesConnection("
@@ -183,17 +207,13 @@ FIELDS_Q = ("query($l:String!){publishedDatasources(filter:{luid:$l}){"
             "fields{name description __typename}}}")
 
 
-def fetch_catalog(server, graphql) -> dict:
+def fetch_catalog(server, graphql_paged) -> dict:
     """サイトの全 PDS 名を読む。フィールドは参照された PDS だけ後で読む（fields=None は未取得）。"""
-    out, after = [], None
-    while True:
-        conn = graphql(server, LIST_Q, {"first": PAGE_SIZE, "after": after})[
-            "publishedDatasourcesConnection"]
-        out.extend({"name": n["name"], "luid": n["luid"], "project": n.get("projectName"),
-                    "fields": None} for n in conn["nodes"])
-        if not conn["pageInfo"]["hasNextPage"]:
-            return {"datasources": out, "fetched_at": now_utc()}
-        after = conn["pageInfo"]["endCursor"]
+    nodes = graphql_paged(server, LIST_Q, "publishedDatasourcesConnection",
+                          page_size=PAGE_SIZE)
+    out = [{"name": n["name"], "luid": n["luid"], "project": n.get("projectName"),
+            "fields": None} for n in nodes]
+    return {"datasources": out, "fetched_at": now_utc()}
 
 
 ALL_FIELDS_Q = ("query($first:Int!,$after:String){publishedDatasourcesConnection("
@@ -208,22 +228,16 @@ def _field_rows(fields: list[dict]) -> list[dict]:
              "type": f["__typename"]} for f in fields]
 
 
-def make_fetcher(server, graphql):
+def make_fetcher(server, graphql, graphql_paged):
     def fetcher(luid: str) -> list[dict]:
         res = graphql(server, FIELDS_Q, {"l": luid})["publishedDatasources"]
         return _field_rows(res[0]["fields"] if res else [])
 
     def fetch_all() -> dict[str, list[dict]]:
         """全 PDS のフィールドを一括で読む（luid → fields）。未修飾の名前をサイト全体で探すときだけ使う。"""
-        out, after = {}, None
-        while True:
-            conn = graphql(server, ALL_FIELDS_Q, {"first": ALL_FIELDS_PAGE_SIZE, "after": after})[
-                "publishedDatasourcesConnection"]
-            for n in conn["nodes"]:
-                out[n["luid"]] = _field_rows(n["fields"])
-            if not conn["pageInfo"]["hasNextPage"]:
-                return out
-            after = conn["pageInfo"]["endCursor"]
+        nodes = graphql_paged(server, ALL_FIELDS_Q, "publishedDatasourcesConnection",
+                              page_size=ALL_FIELDS_PAGE_SIZE)
+        return {n["luid"]: _field_rows(n["fields"]) for n in nodes}
 
     fetcher.fetch_all = fetch_all
     return fetcher
@@ -436,9 +450,10 @@ def cmd_check(args) -> None:
         catalog = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
         run_check(args, catalog, None)
         return
-    signed_in_server, graphql = _repo_modules()
+    signed_in_server, graphql, graphql_paged = _repo_modules()
     with signed_in_server() as server:
-        run_check(args, fetch_catalog(server, graphql), make_fetcher(server, graphql))
+        run_check(args, fetch_catalog(server, graphql_paged),
+                  make_fetcher(server, graphql, graphql_paged))
 
 
 def now_utc() -> str:
@@ -591,6 +606,7 @@ def gate_reasons(check_path: str, ledger: dict,
     - 点検で error / unknown が出た
     - 点検結果に無い（点検の後に足した・改名した）
     - 点検した文面と、いまの台帳の文面が違う（点検の後に直した）
+    - name / statement が Knowledge の書き込み上限を超える
     """
     data = json.loads(Path(check_path).read_text(encoding="utf-8"))
     stale = stale_reason(data, max_age_hours)
@@ -600,6 +616,10 @@ def gate_reasons(check_path: str, ledger: dict,
     out = {}
     for it in ledger["items"]:
         name = item_name(it)
+        over = limit_violations(it)
+        if over:
+            out[name] = [f"limit_exceeded: {o}" for o in over]
+            continue
         c = checked.get(name)
         if c is None:
             out[name] = ["点検結果に無い。台帳に対して check をやり直す"]
@@ -774,7 +794,7 @@ def main():
     p.add_argument("--ledger", required=True)
     p.add_argument("--snapshot", action="append", required=True, help="複数可（分けて読んだ list）")
     p.add_argument("--check", required=True,
-                   help="台帳に対する check の結果（機械ゲート）。error / unknown・未点検・点検後の変更がある項目を blocked にする")
+                   help="台帳に対する check の結果（機械ゲート）。error / unknown・未点検・点検後の変更・書き込み上限の超過がある項目を blocked にする")
     p.add_argument("--max-check-age-hours", type=float, default=DEFAULT_MAX_CHECK_AGE_HOURS,
                    help="点検に使ったカタログの古さの上限（時間）。超えたら全項目を blocked にする")
     p.add_argument("--out", required=True)

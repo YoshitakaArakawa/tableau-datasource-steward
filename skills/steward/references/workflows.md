@@ -15,7 +15,7 @@ note: パスはプラグインのルートからの相対で書く（`scripts/..
 ユーザーが対象範囲（project / PDS 名）を指定して回す自走バッチ。発見性（MCP / VDS が読む description）の整備が目的。
 
 1. **コスト見積もりゲート**: `scripts/batch_augment.py estimate` で per-PDS の「source 列経路で埋まる数 / republish 必至の数 / extract 総量」を算出する。`heavy` なら「全部やると大変」を提示して対象の絞り直しを促す
-2. `datasource-inspector`（`read_schema.py`）→ `datasource-describer` で説明草案を作り、**source 列経路の updates** と **republish 経路の change-set** に振り分ける（1:1 対応は inspector の `upstream_1to1` と augmenter の `resolve` が判定）
+2. `datasource-inspector`（`read_schema.py`）→ `datasource-describer` で説明草案を作り、**source 列経路の updates** と **republish 経路の change-set** に振り分ける（1:1 対応は inspector の `upstream_1to1` と augmenter の `resolve` が判定）。describer は同じ入力で構造の目印も判定し、`structure_findings[]` を出す（書き込まず、手順 5 の報告に回す）
 3. 書き込み（**バッチ実行の宣言 1 回で自走。per-PDS の事前確認は置かない**）:
    - source 列 desc → `update_source_column_descs.py apply`（in-place。PDS を作らない・触らない）
    - field desc / grain → `scripts/batch_augment.py run`（desc-only Overwrite。preflight + diff ゲート + LUID 検証を各 PDS で機械適用、manifest で再開可能）
