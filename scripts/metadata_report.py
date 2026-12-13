@@ -63,6 +63,7 @@ query ($first: Int!, $after: String) {
   }
 }
 """
+JST = datetime.timezone(datetime.timedelta(hours=9))
 
 CSS = """
 :root { --fg:#16181c; --bg:#fff; --muted:#5b6470; --line:#dde1e7; --accent:#2563a8;
@@ -387,7 +388,8 @@ def main():
         raise SystemExit("対象 PDS が 0 件。--projects / --names を確認")
 
     scope = args.projects or args.names
-    generated = datetime.datetime.now().strftime("%Y-%m-%d %H:%M JST")
+    # 実行環境のローカル時刻ではなく JST に変換してから JST と表示する
+    generated = datetime.datetime.now(JST).strftime("%Y-%m-%d %H:%M JST")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(build_html(rows, scope, generated, bool(args.spec_dir)),
