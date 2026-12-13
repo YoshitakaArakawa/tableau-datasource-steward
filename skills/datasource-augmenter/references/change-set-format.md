@@ -34,7 +34,7 @@ descriptions / calcs / field_properties / datasource.description のいずれか
 | `datasource.description` | no | datasource レベルの説明（grain ステートメント等）。下記参照 |
 | `descriptions` | no | field description の配列（下記） |
 | `calcs` | no | calculated field の配列（下記） |
-| `field_properties` | no | 数値列の既定集計・role の書き換えの配列（下記）。`calcs` と同じ spec には入れない。これを含む spec は desc-only ではなく、Overwrite には `--approve-field-properties` が要る |
+| `field_properties` | no | 数値列の既定集計・role の書き換えの配列（下記）。`calcs` と同じ spec には入れない。これを含む spec は desc-only ではなく、Overwrite には承認のハッシュ（`--approve-field-properties <sha256>`）が要る |
 | `connection_credentials.oauth_username` | no | OAuth コネクタの embed 済み資格情報を republish 後も保持するための明示 opt-in。下記参照 |
 
 ## `datasource.description`（grain）
@@ -112,7 +112,17 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 - 同じ列の重複、`calcs` との同居
 - 現状が `expected_current` と違う列（棚卸しの後に誰かが直した列を上書きしないため）
 
-Overwrite は `--approve-field-properties` が無ければ publish せず、`aborted: field_properties_approval` で止まる。CreateNew はフラグ無しで draft を作る。どちらも XML diff ゲートを通す。
+承認は、承認した内容のハッシュで spec に結びつける。
+
+1. フラグなしで Overwrite を実行すると、publish せずに `aborted: field_properties_approval` で止まる。`result.json` の `approval.required_hash` に、この spec の承認のハッシュが出る。`downstream` に対象列を使う下流の件数が出る
+2. 対象列・現在値・変更後の値・根拠の目印・下流の件数を示して承認を得る
+3. `--approve-field-properties <approval.required_hash>` を付けて実行する
+
+ハッシュは `source_luid` と `field_properties` の各要素の `field_caption` / `aggregation` / `role` / `expected_current` から作る（sha256。列の順と `signal` は含めない）。承認の後に spec が変わると一致せず、publish の前に `approval.status: "mismatch"` で止まる。止まる条件はモードによらない。`field_properties` の無い spec にフラグを渡したときも、取り違えとして止まる（`no_field_properties`）。
+
+CreateNew はフラグ無しで draft を作る。どちらのモードも XML diff ゲートを通す。
+
+集計済みの extract（表示中のディメンションで集計したもの）では既定集計を変えない。スクリプトはこれを検出しない（.tds のどこに現れるかを確かめていない）ので、承認の前に人が確かめる。
 
 ## 出力
 
@@ -125,7 +135,9 @@ Overwrite は `--approve-field-properties` が無ければ publish せず、`abo
   - `diff_gate`: desc-only モードと、`field_properties` を含む spec の判定内容（他は null）。`ok` / `synthesized_desc_columns` / `synthesized_mismatch`（合成した殻が既定値と違う）/ `property_columns` / `property_mismatch`（指定した列・属性以外が変わった、または値が spec と違う）/ `diff_head`（それ以外の差分の先頭）
   - `field_properties`: 書き換えた列ごとの編集前の値（`had_column` / `role` / `type` / `aggregation` / `effective_aggregation`）と書いた属性（`set`）。Overwrite では publish の後に、同じ内容を `rollback.json` の `field_properties_before` に控える（同じ out-dir への再実行では列ごとに足し、最初の値を保つ）
   - `field_properties_graphql`: Metadata API から見た反映（`role` / `aggregation` / `match`）。索引の遅延に左右されるので `verified` には含めない
-  - 中止した場合は `aborted` に理由が入り exit code 2。値は `preflight` / `diff_gate` / `field_properties`（spec の不正、または現状が `expected_current` と違う。`error` に詳細）/ `field_properties_approval`（承認フラグなしの Overwrite）
+  - `downstream`（`field_properties` があるときだけ）: 対象列を使う元 PDS の下流の件数。`fields.<field_caption>` に列ごとの `sheets` / `workbooks` / `dashboards`、`total` に重複を除いた合計。publish の前に Metadata API で数える。CreateNew でも元 PDS の件数（Overwrite したときの影響）を出す。読めない・索引に無い列は `_note` を出し、止めない。`verified` には含めない
+  - `approval_hash`: 照合した承認のハッシュ（`field_properties` を承認付きで実行したときだけ）
+  - 中止した場合は `aborted` に理由が入り exit code 2。値は `preflight` / `diff_gate` / `field_properties`（spec の不正、または現状が `expected_current` と違う。`error` に詳細）/ `field_properties_approval`（承認のハッシュが無い Overwrite、ハッシュが spec と一致しない、`field_properties` の無い spec に承認を渡した。`approval.status` が `missing` / `mismatch` / `no_field_properties`、`approval.required_hash` が渡すべきハッシュ。`field_properties` があれば `downstream` も出す）
   - `roundtrip_checks`（desc・calc の survive。publish 前の編集結果と再 DL した `.tds` の両方に同じ判定をかける）/ `calc_registered_graphql`（GraphQL での calc 登録確認）
     - `desc:<field_caption>`: 対象列（`caption='X'`、無ければ caption の無い `name='[X]'`）の直下の `<desc>` が期待文を含むか。別の列に同じ文があっても合格にしない
     - `prop:<field_caption>`: 対象列の属性が spec の値（`aggregation`、または `role='dimension'` と `type='ordinal'`）になっているか
@@ -138,4 +150,4 @@ Overwrite は `--approve-field-properties` が無ければ publish せず、`abo
 
 `workbook-calc-prospector` が出した hoist 候補をそのまま calcs に流す場合、**table calc（WINDOW_*, INDEX, LOOKUP, RUNNING_* 等）は PDS 側 calc としては意味が変わりうる**ため、prospector 側で除外・警告済みであることを前提とする。operand が source PDS に存在しない calc は publish 時に formula エラーになる。
 
-`datasource-describer` が付ける provenance フィールド（`source` = `extracted` | `inferred`、`conflict`、`variants`、`previous_text`、`moved_to`）や、トップレベルの `audits[]` / `skipped[]` / `bp_candidates[]` / `structure_findings[]`（既存 desc の検証結果・記述をスキップした列・Business Preference の候補・構造で持つべきものの記録）が change-set に含まれることがある。これらは orchestrator 報告用の注記で、**augmenter は上記の定義済みキーのみ参照しスキップする**ため、change-set にそのまま残してよい。
+`datasource-describer` が付ける provenance フィールド（`source` = `extracted` | `inferred`、`conflict`、`variants`、`previous_text`、`moved_to`）や、トップレベルの `audits[]` / `skipped[]` / `bp_candidates[]` / `structure_findings[]` / `field_property_candidates[]`（既存 desc の検証結果・記述をスキップした列・Business Preference の候補・構造で持つべきものの記録・既定集計と role の書き込み候補）が change-set に含まれることがある。これらは orchestrator 報告用の注記で、**augmenter は上記の定義済みキーのみ参照しスキップする**ため、change-set にそのまま残してよい。`field_property_candidates[]` は `field_properties[]` と同じ形だが書き込まれない。ユーザーが選び、PDS ごとに承認した要素だけを、別の spec の `field_properties[]` に移す。

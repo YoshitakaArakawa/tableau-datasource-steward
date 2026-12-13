@@ -33,8 +33,8 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
   - LUID 検証: Overwrite は「名前 + プロジェクト」一致で LUID を保持する。別 LUID になったら失敗として扱う（`luid_preserved`）。
 - **既定集計・role の書き換え（spec の `field_properties`）は、PDS ごとの承認が要る**。意味が変わる変更で、正否を機械的に証明できないため。
   - 書けるのは 2 つだけ: 既定集計を `Avg` にする、measure を dimension にする。対象は数値（integer / real）の物理列。calc・hide・rename・型の変更は書かない。
-  - Overwrite の前に、対象列・現在値・変更後の値・根拠（監査の目印）を示して承認を得る。承認を得たら `--approve-field-properties` を付けて実行する。付けなければスクリプトは `aborted: field_properties_approval` で止まる（バッチはこのフラグを渡さない）。
-  - 承認を求めるときに伝えること: 既存の workbook のシートは変わらない（pill が集計を持つため）。変わるのは、新しく列を置いたときの集計と、エージェントが読む既定集計・role。名前の規則による目印は誤検出を含む（率に見えて金額の列を `Avg` にすると答えを誤らせる）。集計済みの extract（表示中のディメンションで集計したもの）では既定集計を変えない。
+  - 承認は spec の内容のハッシュで結びつける。まずフラグなしで実行すると、スクリプトは publish せずに `aborted: field_properties_approval` で止まり、`result.json` に渡すべきハッシュ（`approval.required_hash`）と対象列を使う下流の件数（`downstream`）を出す。対象列・現在値・変更後の値・根拠（監査の目印）・下流の件数を示して承認を得たら、`--approve-field-properties <approval.required_hash>` を付けて実行する。承認の後に spec が変わるとハッシュが一致せず、publish の前に止まる（`approval.status: "mismatch"`）。バッチはこのフラグを渡さない。
+  - 承認を求めるときに伝えること: 既存の workbook のシートは変わらない（pill が集計を持つため）。変わるのは、新しく列を置いたときの集計と、エージェントが読む既定集計・role。名前の規則による目印は誤検出を含む（率に見えて金額の列を `Avg` にすると答えを誤らせる）。集計済みの extract（表示中のディメンションで集計したもの）では既定集計を変えない。スクリプトはこれを検出しないので、extract の PDS では承認の前に作成時の設定を確かめる。
   - 安全装置: spec の `expected_current`（棚卸し時点の role / 既定集計）が現状と違えば書かない。XML diff ゲートは、`<desc>` に加えて「指定した列の、指定した属性」の変更だけを許す（違えば `diff_gate.property_mismatch`）。
   - CreateNew は承認なしで draft を作れる。ただし下流 workbook は draft を見ないので、効果の確認にしか使えない。
 - **CreateNew は calc 注入の既定**。別名 draft（例 `…__augmented`）を作り、元を壊さない。本番への反映（promote / calc 込み Overwrite）は**明示要求 + 下流影響の提示 + ユーザー承認**がそろったときのみ。
@@ -86,9 +86,9 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
 - [ ] `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/tableau_auth.py status` で cached session を確認（`no cached session` なら先にサインインを依頼。ブラウザ待ちのハングを防ぐ）
 - [ ] spec を読み、経路を判定：source 列の説明だけなら in-place、それ以外は republish
 - [ ] （source 列経路）`resolve` で 1:1 対応と addressable を確認 → `apply`。verify は REST 直読で即時確定
-- [ ] （republish 経路）spec の `mode`・`source_luid`・`target.new_name`（CreateNew 時必須）を検証。**calc を含む Overwrite**は下流影響を提示し承認を取得。**`field_properties` を含む Overwrite**は対象列と変更内容を提示して承認を取得し、`--approve-field-properties` を付ける
+- [ ] （republish 経路）spec の `mode`・`source_luid`・`target.new_name`（CreateNew 時必須）を検証。**calc を含む Overwrite**は下流影響を提示し承認を取得。**`field_properties` を含む Overwrite**はフラグなしの実行で `approval.required_hash` と `downstream` を得て、対象列・変更内容・下流の件数を提示して承認を取得し、`--approve-field-properties <approval.required_hash>` を付ける
 - [ ] `augment_datasource.py` を実行（preflight → download → 編集 → diff ゲート（desc-only の Overwrite と、`field_properties` を含む spec）→ publish → 再 DL 検証）。CreateNew では `preflight.warnings` を事後報告に含める
-- [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認。`field_properties` を書いたときは `field_properties`（編集前の値）と `field_properties_graphql` も報告に含める
+- [ ] `result.json` の `verified` / `luid_preserved` / `preflight` / `diff_gate` / `roundtrip_checks` / `coverage` / `datasource_description_check` を確認。`field_properties` を書いたときは `field_properties`（編集前の値）・`field_properties_graphql`・`downstream`（下流の件数。`_note` なら未確認と書く）も報告に含める
 - [ ] 検証 NG なら out-dir の `edited.tds` / `verified.tds` を読み、原因（caption 不一致・formula 構文・survive せず）を切り分け。必要なら `--rollback` で巻き戻す
 
 スクリプトは編集前の `original.tdsx` と `rollback.json`（編集前の grain）を必ず保存する（rollback 用）。
@@ -126,6 +126,6 @@ OAuth 2.0 (Authorization Code + PKCE)。プラグイン直下の `${CLAUDE_PLUGI
 
 | スクリプト | 役割 |
 |---|---|
-| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入、既定集計・role の書き換え）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite は block、CreateNew と `--rollback` は warning のみ）、diff ゲートは desc-only Overwrite と `field_properties` を含む spec で自動適用。`field_properties` を含む Overwrite は `--approve-field-properties` が要る。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
+| `scripts/augment_datasource.py` | spec を読み download → XML 編集（desc / calc 注入、既定集計・role の書き換え）→ publish → 再 DL 検証を一気通貫実行。preflight は全モード（Overwrite は block、CreateNew と `--rollback` は warning のみ）、diff ゲートは desc-only Overwrite と `field_properties` を含む spec で自動適用。`field_properties` を含む Overwrite は承認のハッシュ（`--approve-field-properties <sha256>`）が要り、対象列を使う下流の件数を `downstream` に出す。`--rollback` で original.tdsx を再 publish。終了時に `RESULT_JSON` を emit し `result.json` を書く |
 | `scripts/update_source_column_descs.py` | source 列の Catalog description を in-place 更新。`resolve`（1:1 対応と addressable の解決）/ `apply`（元値を記録して反映・REST 直読 verify）/ `rollback`（元値へ逆適用） |
 | `scripts/cleanup_drafts.py` | CreateNew draft のガード付き削除。result.json の `published_luid` または LUID 指定を入力に、name 接尾辞 ∧ project の両ガードを通過したものだけ削除。既定 dry-run、実削除は `--execute` |

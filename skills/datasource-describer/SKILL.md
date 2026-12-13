@@ -94,6 +94,23 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
 - [ ] 各 finding に、根拠（`evidence`）と直し方（`suggested_change`）を付ける。判断がサンプル値や列名からの推論なら `source: inferred`
 - [ ] 加算できない measure は、`default_aggregation_mismatch` を出したうえで、その性質を説明にも書く（品質規範）
 - [ ] `structure_findings[]` は書き込まない。`descriptions[]` に混ぜず、orchestrator 報告でユーザーに渡す。rename・hide・role や型の変更は下流 workbook の参照を壊しうるため、適用は人が判断する
+- [ ] 次の2種の finding に限り、書き込みの候補を `field_property_candidates[]` に組み立てる（下記）。ほかの `type` は候補にしない
+
+### 書き込みの候補（`field_property_candidates[]`）
+
+augmenter の `field_properties[]` が書けるのは「既定集計を `Avg` にする」と「measure を dimension にする」だけ。その形の候補を、`structure_findings[]` から機械的に作る。
+
+- 対象：
+  - `default_aggregation_mismatch` のうち、率・単価・平均と判定して `Avg` が妥当なもの → `"aggregation": "Avg"`。`Avg` 以外が妥当（中央値・最大など）なら候補にしない
+  - `role_mismatch` のうち measure → dimension → `"role": "dimension"`
+- 列の条件：inspector の `columns[]` にある列（`calcs[]` は対象外）で、`dataType` が `INTEGER` か `REAL`、`role` が `MEASURE`。外れる finding は候補にしない
+- 1 finding につき1要素。形は `field_properties[]` の要素と同じ：
+  - `field_caption`：列名
+  - `aggregation` か `role`：上の対象の値。どちらか一方
+  - `expected_current`：inspector の `columns[]` の値をそのまま写す。`role` は小文字にする（inspector は `MEASURE` と出し、augmenter は `measure` を要求する）。`aggregation` は値を変えずに入れる
+  - `signal`：元の finding の `signal`
+- 候補は `field_properties[]` に入れない。入れると、説明のための spec が承認なしの書き込みを含む spec になる。ユーザーが列を選び、PDS ごとに承認したものだけを、説明とは別の spec の `field_properties[]` に移す（`calcs[]` と同じ spec には入れない）
+- 承認を求めるとき、目印は名前の規則によるので誤検出を含むことを添える（率に見えて金額の列を `Avg` にすると答えを誤らせる）
 
 ## カバレッジ（取りこぼしを防ぐ）
 
@@ -109,7 +126,7 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
 
 ## 出力（change-set 候補）
 
-列の説明は `descriptions[]`、hoist calc の説明は `calcs[]` 各要素の `description`、grain は `datasource.description` に載せる。検証結果は `audits[]`、書けなかった列は `skipped[]`、BP 候補は `bp_candidates[]`、構造で持つべきものは `structure_findings[]` に残す。各説明に provenance を添える：
+列の説明は `descriptions[]`、hoist calc の説明は `calcs[]` 各要素の `description`、grain は `datasource.description` に載せる。検証結果は `audits[]`、書けなかった列は `skipped[]`、BP 候補は `bp_candidates[]`、構造で持つべきものは `structure_findings[]`、既定集計・role の書き込み候補は `field_property_candidates[]` に残す。各説明に provenance を添える：
 
 ```json
 {
@@ -164,6 +181,11 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
       "evidence": "値域は 0〜0.8。既定集計は Sum",
       "suggested_change": "既定集計を Average にする",
       "reason": "率のため合計に意味はない", "source": "inferred" }
+  ],
+  "field_property_candidates": [
+    { "field_caption": "Discount Rate", "aggregation": "Avg",
+      "expected_current": { "role": "measure", "aggregation": "Sum" },
+      "signal": "nonadditive_sum" }
   ]
 }
 ```
@@ -182,7 +204,7 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
 
 `bp_candidates[]` の各要素は Business Preference 台帳の item と同じ形（`kind` / `name` / `statement` / `translation` / `rationale`）に揃え、出所を `origin` に残す。`name` は台帳の照合キーなので、1つのデータソースに限った判断なら末尾に必ず `(<データソース名>)` を付ける。`statement` は英語で書き、データソース名・フィールド名は正確な名前をバッククォートで囲む。
 
-`stale` / `off_format` / `misplaced` の `revised_text` は、ユーザーが承認するまで `audits[]` にだけ置く。承認後に `descriptions[]`（grain なら `datasource.description`）へ移したものだけを augmenter が注入する。`audits[]` / `skipped[]` / `bp_candidates[]` / `structure_findings[]` と provenance フィールド（`source` / `conflict` / `variants` / `previous_text` / `moved_to`）は **orchestrator がユーザー報告で「抽出 / 推論」「衝突」「stale の原文」を区別するための注記**。augmenter は自身が定義したキーしか読まないため、これらの注記は change-set にそのまま残してよい（キーの正典は augmenter の references/change-set-format.md）。
+`stale` / `off_format` / `misplaced` の `revised_text` は、ユーザーが承認するまで `audits[]` にだけ置く。承認後に `descriptions[]`（grain なら `datasource.description`）へ移したものだけを augmenter が注入する。`audits[]` / `skipped[]` / `bp_candidates[]` / `structure_findings[]` / `field_property_candidates[]` と provenance フィールド（`source` / `conflict` / `variants` / `previous_text` / `moved_to`）は **orchestrator がユーザー報告で「抽出 / 推論」「衝突」「stale の原文」を区別するための注記**。augmenter は自身が定義したキーしか読まないため、これらの注記は change-set にそのまま残してよい（キーの正典は augmenter の references/change-set-format.md）。
 
 ## description の品質規範
 
