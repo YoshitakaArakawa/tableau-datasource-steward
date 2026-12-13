@@ -148,9 +148,12 @@ def _require_https(server_url: str) -> None:
 
     tableauserverclient prepends http:// to a scheme-less address, which would send
     the long-lived PAT secret in clear text. The message names only the scheme.
+
+    The test is a case-sensitive prefix match on purpose: tableauserverclient decides
+    with the same test, so "HTTPS://host" would also get http:// prepended.
     """
-    scheme = urllib.parse.urlsplit(server_url).scheme.lower() if "://" in server_url else ""
-    if scheme != "https":
+    if not server_url.startswith("https://"):
+        scheme = urllib.parse.urlsplit(server_url).scheme if "://" in server_url else ""
         shown = f"{scheme}://" if scheme else "no scheme"
         raise SystemExit(
             f"[auth] ERROR: STEWARD_AUTH=pat requires SERVER to start with https:// (got {shown})"
@@ -538,9 +541,8 @@ def _oauth_signed_in_server():
 # ----- CLI: logout / status -----
 def _cli_logout() -> int:
     """Remove any OAuth session cache regardless of mode, then report the PAT mode note."""
-    mode = auth_mode()
-    _remove_oauth_cache()
-    if mode == "pat":
+    _remove_oauth_cache()  # before auth_mode(): an invalid STEWARD_AUTH must not keep the cache
+    if auth_mode() == "pat":
         print("[auth] mode: pat (nothing cached; each run signs out on exit)")
     return 0
 
