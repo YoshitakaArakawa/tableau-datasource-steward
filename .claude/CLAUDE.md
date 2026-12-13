@@ -8,7 +8,7 @@
 
 | パス | 役割 |
 |---|---|
-| `.claude-plugin/plugin.json` | プラグインのマニフェスト。リリース時に `version` を上げる |
+| `.claude-plugin/plugin.json` | プラグインのマニフェスト。`version` は書かない（書くと、上げない限り利用者に更新が届かない。書かなければ commit が版になり、push のたびに更新として届く）。`marketplace.json` の entry にも書かない |
 | `.claude-plugin/marketplace.json` | このリポジトリ自体を marketplace にする定義（`source: "./"`） |
 | `skills/steward/` | 入口 Skill。Skill マップ・ルーティング・承認ゲート・出力先・報告の規範・ワークフロー |
 | `skills/<name>/` | 各 Skill（inspector / describer / prospector / augmenter / rewirer / curator）。同梱スクリプトは `skills/<name>/scripts/` |
@@ -28,7 +28,7 @@
 ## 開発の進め方
 
 - **ローカルでの読み込み**: このリポジトリを開いたセッションでは、Skill は自動では読み込まれない（`.claude/skills/` を持たないため）。CLI は `claude --plugin-dir .` で起動する。デスクトップアプリでは、ユーザースコープに marketplace としてこのディレクトリを追加して install する（パスは利用者の環境に置き、リポジトリに書かない）。変更は `/reload-plugins` か次のセッションで反映される。
-- **検証**: 変更後は `claude plugin validate .`（marketplace）と `claude plugin validate .claude-plugin/plugin.json --strict`（プラグイン）を通す。Skill の変更は `agent-assets:creating-skills` のバリデータも通す。
+- **検証**: 変更後は `claude plugin validate .`（marketplace）と `claude plugin validate .claude-plugin/plugin.json`（プラグイン）を通す。`version` を書かないので「No version specified」の警告が1件出る。それ以外の警告が出たら直す（`--strict` はこの警告もエラーにするので使わない）。Skill の変更は `agent-assets:creating-skills` のバリデータも通す。
 - **スクリプトの実行**: `uv run <script>`。依存は各スクリプト冒頭の PEP 723 inline metadata に書く。依存を足すときは、全スクリプトの inline metadata と `requirements.txt` をそろえる。
 - **スクリプトの置き場**: 1 つの Skill だけが使うものは `skills/<name>/scripts/`、2 つ以上の Skill で使うものは `scripts/`。プラグインのディレクトリ外（`../` 等）を参照しない（git から入れたプラグインはキャッシュにコピーされ、外は存在しない）。
 - **書き込み先**: スクリプトはプラグインのディレクトリに書かない（版ごとに入れ替わる）。出力は呼び出し側が渡す `--out` / `--out-dir`、キャッシュはユーザー単位のディレクトリ。
