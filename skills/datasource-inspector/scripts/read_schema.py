@@ -91,7 +91,12 @@ _KEY_NAME_WORD = re.compile(r"(?:^|[\s_\-])(?:id|key|sk|pk|fk|guid|uuid|luid)$",
 # 英語の語は単語単位で照合する。区切りは空白・`_`・`-`・`.` と camelCase の境目
 # （conversionRate → conversion rate）。部分一致にすると Generated・Corporate・
 # Sentiment・Runtime 等で誤検出する。日本語は部分一致のまま。
-_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_CAMEL_BOUNDARY = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])"            # orderDate → order Date
+    r"|(?<=[A-Z])(?=[A-Z][a-z])"         # SKUDate → SKU Date
+    r"|(?<=[^\x00-\x7f])(?=[A-Za-z])"    # 受注Date → 受注 Date
+    r"|(?<=[A-Za-z0-9])(?=[^\x00-\x7f])")
+_TRAILING_DIGITS = re.compile(r"\d+$")
 _WORD_SEP = re.compile(r"[\s_\-.]+")
 # 日付・時刻を示す名前。語 date / time / timestamp / datetime を含むか、末尾の語が
 # at / day（created_at, Order Day）。on・month・year は文字列でも正当なので拾わない
@@ -100,7 +105,10 @@ _DATE_LAST_WORDS = {"at", "day"}
 _DATE_NAME_JA = re.compile(r"日付|日時|年月|時刻")
 # 合計に意味が無い measure を示す名前（率・単価・平均）。price は unit price だけ
 # （Total Price・Extended Price は金額）。discount・margin は率と金額の両方があるので拾わない
-_NONADDITIVE_WORDS = {"rate", "ratio", "percent", "pct", "avg", "average", "mean", "median"}
+_NONADDITIVE_WORDS = {"rate", "ratio", "percent", "percentage", "pct", "avg", "average",
+                      "mean", "median"}
+# 複数形で拾う語（means は「手段」と紛れるので入れない）
+_NONADDITIVE_PLURALS = {"rates", "ratios", "percentages", "averages"}
 _NONADDITIVE_NAME_JA = re.compile(r"率|割合|単価|平均")
 # データベースの列名そのままの snake_case（order_date / ORDER_DATE）
 _SNAKE_NAME = re.compile(r"^(?:[a-z0-9]+(?:_[a-z0-9]+)+|[A-Z0-9]+(?:_[A-Z0-9]+)+)$")
@@ -112,7 +120,9 @@ def _match_name(name: str) -> str:
 
 
 def _words(name: str) -> list[str]:
-    return [w for w in _WORD_SEP.split(_CAMEL_BOUNDARY.sub(" ", name).casefold()) if w]
+    """名前を小文字の語に分ける。語の末尾の数字は落とす（date1 → date）。"""
+    parts = _WORD_SEP.split(_CAMEL_BOUNDARY.sub(" ", name).casefold())
+    return [w for w in (_TRAILING_DIGITS.sub("", p) for p in parts) if w]
 
 
 def _is_key_name(name: str) -> bool:
@@ -130,7 +140,8 @@ def _is_nonadditive_name(name: str) -> bool:
     if "%" in name or _NONADDITIVE_NAME_JA.search(name):
         return True
     words = _words(name)
-    if _NONADDITIVE_WORDS.intersection(words) or "unitprice" in words:
+    if (_NONADDITIVE_WORDS.intersection(words) or _NONADDITIVE_PLURALS.intersection(words)
+            or "unitprice" in words):
         return True
     return any(a == "unit" and b == "price" for a, b in zip(words, words[1:]))
 

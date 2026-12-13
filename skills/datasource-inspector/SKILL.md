@@ -43,10 +43,10 @@ description: Published Data Source のスキーマとメタデータを読み取
 | `date_as_string` | 日付・時刻らしい名前が文字列型。語 `date` / `time` / `timestamp` / `datetime` を含む、末尾の語が `at` / `day`（`created_at`）、`日付`・`日時`・`年月`・`時刻` を含む、`日` で終わる（`曜日` で終わるものは除く） |
 | `nonadditive_sum` | 率・単価・平均らしい名前の既定集計が Sum。語 `rate` / `ratio` / `percent` / `pct` / `avg` / `average` / `mean` / `median`、`unit price`、`%`、`率`・`割合`・`単価`・`平均` を含む |
 | `technical_name` | データベースの列名そのままの snake_case（すべて小文字かすべて大文字で、`_` を 1 つ以上含む） |
-| `duplicate_name` | 全角英数を半角にそろえ、空白・`_`・`-` を除いて大文字小文字を無視すると同名のフィールドがある |
+| `duplicate_name` | NFKC で互換文字をそろえ、空白・`_`・`-` を除いて大文字小文字を無視すると同名のフィールドがある |
 | `duplicate_formula` | 空白と大文字小文字を除くと formula が同一の calc がある |
 
-名前の照合は、前後の空白を除き NFKC で全角英数を半角にそろえてから行う（出力の `fields[]` は元の名前のまま）。英語は単語単位で照合し、区切りは空白・`_`・`-`・`.` と camelCase の境目（`conversionRate`）とする。日本語は部分一致で照合する。`discount`・`margin` は率と金額の両方がありうるので拾わない。
+名前の照合は、前後の空白を除き NFKC で互換文字（全角英数・半角カナ等）をそろえてから行う（出力の `fields[]` は元の名前のまま）。英語は単語単位で照合し、区切りは空白・`_`・`-`・`.`、camelCase の境目（`conversionRate`・`SKUDate`）、日本語と英字の境目（`受注Date`）とする。語の末尾の数字は無視し（`date1`）、率・平均の語は複数形も拾う（`Rates`）。区切りの無い全大文字（`ORDERDATE`）は語に分けられないので拾わない。日本語は部分一致で照合する。`discount`・`margin` は率と金額の両方がありうるので拾わない。
 
 `structure_signals[]` は名前の規則による目印で、誤検出を含む。inspector は拾うだけで、直すべきかは判定しない。
 
