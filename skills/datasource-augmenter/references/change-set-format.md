@@ -72,7 +72,7 @@ republish は connection オブジェクトを作り直すため、embed 済み�
 ## 出力
 
 - Tableau に新規（または上書き）PDS が publish される
-- `<out-dir>/`: `original.tdsx` と `rollback.json`（rollback 用。`rollback.json` は編集前の grain を `description` に控える。grain は .tds に無いため。同じ out-dir に再実行しても、この対は最初の実行のものを保ち、その回の編集元は `source_current.tdsx` に取得する。別の PDS の控えがある out-dir は拒否する）/ `original.tds` / `edited.tds` / `edited.tdsx` / `verified.tdsx` / `verified.tds` / `result.json`
+- `<out-dir>/`: `original.tdsx` と `rollback.json`（rollback 用。`rollback.json` は編集前の grain を `description` に控える。grain は .tds に無いため。同じ out-dir に再実行しても、控えは最初の実行のものを保ち、その回の編集元は `source_current.tdsx` に取得して、結果に `rollback_backup_reused: true` を出す。このとき `--rollback` は最初の実行より前の状態まで戻し、`original.tds` はその回の編集元の写しになる。失敗のやり直しではない新しい変更は out-dir を分ける。`rollback.json` を持たない旧版の out-dir も `original.tdsx` を保つ。別の PDS の控えがある out-dir は拒否する）/ `original.tds` / `edited.tds` / `edited.tdsx` / `verified.tdsx` / `verified.tds` / `result.json`
 - `result.json` / stdout `RESULT_JSON`:
   - `published_luid` / `published_name` / `mode` / `desc_only`
   - `luid_preserved`: Overwrite で LUID が維持されたか（false なら `verified` も false）
