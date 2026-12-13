@@ -616,21 +616,18 @@ def gate_reasons(check_path: str, ledger: dict,
     out = {}
     for it in ledger["items"]:
         name = item_name(it)
-        over = limit_violations(it)
-        if over:
-            out[name] = [f"limit_exceeded: {o}" for o in over]
-            continue
+        # 上限超過と点検の理由は独立に集める（片方を直しても、もう片方で止まると分かるように）
+        reasons = [f"limit_exceeded: {o}" for o in limit_violations(it)]
         c = checked.get(name)
         if c is None:
-            out[name] = ["点検結果に無い。台帳に対して check をやり直す"]
-            continue
-        if c.get("statements_hash") != statements_hash(item_statements(it)):
-            out[name] = ["点検の後に文面が変わった。check をやり直す"]
-            continue
-        bad = [f"{f['status']}: {f['ref']}" for f in c["findings"]
-               if f["severity"] in ("error", "unknown")]
-        if bad:
-            out[name] = bad
+            reasons.append("点検結果に無い。台帳に対して check をやり直す")
+        elif c.get("statements_hash") != statements_hash(item_statements(it)):
+            reasons.append("点検の後に文面が変わった。check をやり直す")
+        else:
+            reasons += [f"{f['status']}: {f['ref']}" for f in c["findings"]
+                        if f["severity"] in ("error", "unknown")]
+        if reasons:
+            out[name] = reasons
     return out
 
 
@@ -673,8 +670,13 @@ def cmd_plan(args) -> None:
         name = item_name(it)
         k = by_id.get(it.get("context_id")) if it.get("context_id") else None
         if it.get("context_id") and not k:
-            actions.append({"action": "recreate", "name": name, "context_id": it["context_id"],
-                            "reason": "台帳の contextId が Knowledge に無い（外部で削除された可能性）。作り直すかは確認する"})
+            rec = {"action": "recreate", "name": name, "context_id": it["context_id"],
+                   "reason": "台帳の contextId が Knowledge に無い（外部で削除された可能性）。作り直すかは確認する"}
+            if name in blocked:
+                # recreate は確認のあと create になる。機械ゲートの理由をここで見せ、
+                # 確認だけで書き込みに進ませない
+                rec["blocked_findings"] = blocked[name]
+            actions.append(rec)
             continue
         if not k:
             cands = [c for c in by_name.get(name, [])

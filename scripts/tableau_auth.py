@@ -69,7 +69,7 @@ except ImportError:
     sys.exit("ERROR: tableauserverclient is required. Install with: pip install -r requirements.txt")
 
 try:
-    from dotenv import load_dotenv
+    from dotenv import dotenv_values, load_dotenv
 except ImportError:
     sys.exit("ERROR: python-dotenv is required. Install with: pip install -r requirements.txt")
 
@@ -97,13 +97,20 @@ _env_loaded = False
 
 
 def _load_env() -> None:
-    """Load the nearest .env once. Existing environment variables take precedence."""
+    """Load the nearest .env once. Existing environment variables take precedence.
+
+    A variable that exists but is empty counts as unset: a shell that exports
+    STEWARD_AUTH= (or SERVER=) must not silently cancel the value in .env.
+    """
     global _env_loaded
     if _env_loaded:
         return
     _env_loaded = True
     env_path = find_env_file()
     if env_path:
+        for key in dotenv_values(env_path):
+            if os.environ.get(key) == "":
+                del os.environ[key]
         load_dotenv(env_path)
         print(f"[auth] Loaded .env from: {env_path}", file=sys.stderr)
     else:
@@ -281,15 +288,22 @@ def _probe_session(server_url: str, api_version: str, access_token: str) -> dict
         return None
 
 
-def _new_server(server_url: str) -> "TSC.Server":
+# Sign-out is best effort: never let an unresponsive server hang logout or process exit.
+SIGN_OUT_TIMEOUT_SECONDS = 10
+
+
+def _new_server(server_url: str, timeout: int | None = None) -> "TSC.Server":
     """TSC.Server pinned to the highest REST API version the server supports.
 
     Calls use_server_version() explicitly: from tableauserverclient 0.41 the
     constructor flag no longer resolves the version up front, so `server.version`
     would stay at the 2.4 default and every REST call built from it would 404.
-    The call fetches /api/<x>/serverinfo unauthenticated.
+    The call fetches /api/<x>/serverinfo unauthenticated. `timeout` (seconds)
+    applies to that call and to every later request made through this server.
     """
     server = TSC.Server(server_url)
+    if timeout:
+        server.add_http_options({"timeout": timeout})
     server.use_server_version()
     return server
 
@@ -475,6 +489,7 @@ def _pat_sign_in(server_url: str, site_name: str) -> "TSC.Server":
 def _pat_sign_out(server: "TSC.Server") -> None:
     token = server.auth_token
     try:
+        server.add_http_options({"timeout": SIGN_OUT_TIMEOUT_SECONDS})
         server.auth.sign_out()
         print("[auth] signed out (pat)", file=sys.stderr)
     except Exception as e:
@@ -562,7 +577,7 @@ def _remove_oauth_cache() -> None:
         access_token = cache.get("access_token")
         if server_url and access_token:
             try:
-                tmp_server = _new_server(server_url)
+                tmp_server = _new_server(server_url, timeout=SIGN_OUT_TIMEOUT_SECONDS)
                 api_version = tmp_server.version
                 req = urllib.request.Request(
                     url=f"{server_url}/api/{api_version}/auth/signout",
@@ -572,7 +587,7 @@ def _remove_oauth_cache() -> None:
                         "User-Agent": USER_AGENT,
                     },
                 )
-                with urllib.request.urlopen(req, timeout=10):
+                with urllib.request.urlopen(req, timeout=SIGN_OUT_TIMEOUT_SECONDS):
                     pass
                 print("[auth] server-side sign_out OK")
             except Exception as e:

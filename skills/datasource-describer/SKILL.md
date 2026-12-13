@@ -25,7 +25,7 @@ PDS の列・calc・datasource 自体（grain）の description 草案を作り�
   - `gap`：未設定の列・calc・grain。「埋める」対象。既存 desc・grain は「検証する」対象
   - `skip_candidates[]`：説明対象外の候補。採否は本 Skill が判断し、採用しないなら通常どおり説明を書く
   - `structure_signals[]`：構造の目印。「構造の目印の判定」で1件ずつ確かめる
-  - `trust`：認証・品質警告・extract の最終更新。品質警告があるか extract が古いと、サンプル値との照合が現状を表さないことがある。その場合は照合による判定を `unverifiable` に寄せ、理由に書く
+  - `trust`：認証・品質警告・extract の最終更新。既存 desc・grain の検証で、サンプル値との照合を信じてよいかの判断に使う
 - **hoist calc の説明**: `workbook-calc-prospector` の `candidates.json`（`wb_descriptions[]` / コメント込み `formula`）。calc 本体（caption / formula / datatype）は prospector + augmenter が持ち、本 Skill は **`description` と provenance だけ**を足す。
 
 ## ワークフロー（列の説明）
@@ -65,6 +65,7 @@ inspector が拾った**既存の** desc・grain が、現在のデータに対�
 
 進捗:
 - [ ] **フォーマット適合を先に判定する**（grain）：既存の datasource.description が「grain フォーマット」（品質規範）に沿っているか。build 注記・移行メモ・処理履歴（例「stg をそのまま full refresh で mart 化」）は grain ではない → `off_format`。フォーマット準拠の grain 草案を作って置換提案し、原文は `previous_text` に保全する。データ照合（次ステップ以降）は適合している記述だけに行う
+- [ ] 照合の前に `trust` を見る。`has_active_warning` が true、または `has_extracts` が true で `extract_last_refresh_time` が 7 日より前か空なら、サンプル値は現状を表さないことがある。その PDS では、照合で乖離が出ても `stale` にせず `unverifiable` にし、理由に警告か最終更新の日時を書く。更新頻度をユーザーが示していれば、7 日の代わりにその周期の 2 倍を使う
 - [ ] 既存 desc・grain を「主張」に分解する：取りうる値の集合 / 単位・加算性 / 粒度（grain）/ 派生元・境界条件
 - [ ] 主張ごとに、照合が必要なものだけ現データと突き合わせる：
   - 列挙値の主張 → `query-datasource` の distinct 上位と照合

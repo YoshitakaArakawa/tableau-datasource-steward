@@ -103,6 +103,13 @@ _WORD_SEP = re.compile(r"[\s_\-.]+")
 _DATE_WORDS = {"date", "time", "timestamp", "datetime"}
 _DATE_LAST_WORDS = {"at", "day"}
 _DATE_NAME_JA = re.compile(r"日付|日時|年月|時刻")
+# 「日」で終わるが日付ではない名前（区分・フラグ）。末尾一致の例外にする
+_NOT_DATE_SUFFIX_JA = ("曜日", "休日", "平日", "祝日", "土日")
+# 区切りの無い 1 語（ORDERDATE / orderdate）の末尾。time は Runtime・Lifetime と
+# 紛れるので入れない。date で終わる普通の英単語は除く
+_DATE_SOLID_SUFFIX = re.compile(r"[a-z](?:date|datetime|timestamp)$")
+_NOT_DATE_SOLID = {"update", "validate", "candidate", "mandate", "consolidate",
+                   "accommodate", "liquidate", "invalidate", "outdate"}
 # 合計に意味が無い measure を示す名前（率・単価・平均）。price は unit price だけ
 # （Total Price・Extended Price は金額）。discount・margin は率と金額の両方があるので拾わない
 _NONADDITIVE_WORDS = {"rate", "ratio", "percent", "percentage", "pct", "avg", "average",
@@ -110,8 +117,15 @@ _NONADDITIVE_WORDS = {"rate", "ratio", "percent", "percentage", "pct", "avg", "a
 # 複数形で拾う語（means は「手段」と紛れるので入れない）
 _NONADDITIVE_PLURALS = {"rates", "ratios", "percentages", "averages"}
 _NONADDITIVE_NAME_JA = re.compile(r"率|割合|単価|平均")
-# データベースの列名そのままの snake_case（order_date / ORDER_DATE）
+# データベースの列名そのままの snake_case（order_date / ORDER_DATE）。英字を含む語が
+# 2 つ以上あるものに限る（FY_24・Q1_2024 は略語 + 番号で、列名そのままとは言えない）
 _SNAKE_NAME = re.compile(r"^(?:[a-z0-9]+(?:_[a-z0-9]+)+|[A-Z0-9]+(?:_[A-Z0-9]+)+)$")
+
+
+def _is_snake_name(name: str) -> bool:
+    if not _SNAKE_NAME.match(name):
+        return False
+    return sum(1 for seg in name.split("_") if re.search(r"[A-Za-z]", seg)) >= 2
 
 
 def _match_name(name: str) -> str:
@@ -130,10 +144,13 @@ def _is_key_name(name: str) -> bool:
 
 
 def _is_date_name(name: str) -> bool:
-    if _DATE_NAME_JA.search(name) or (name.endswith("日") and not name.endswith("曜日")):
+    if _DATE_NAME_JA.search(name) or (
+            name.endswith("日") and not name.endswith(_NOT_DATE_SUFFIX_JA)):
         return True
     words = _words(name)
-    return bool(_DATE_WORDS.intersection(words) or (words and words[-1] in _DATE_LAST_WORDS))
+    if _DATE_WORDS.intersection(words) or (words and words[-1] in _DATE_LAST_WORDS):
+        return True
+    return any(_DATE_SOLID_SUFFIX.search(w) and w not in _NOT_DATE_SOLID for w in words)
 
 
 def _is_nonadditive_name(name: str) -> bool:
@@ -198,7 +215,7 @@ def structure_signals(fields: list[dict]) -> list[dict]:
         if role == "MEASURE" and agg == "sum" and _is_nonadditive_name(key):
             out.append({"signal": "nonadditive_sum", "fields": [name],
                         "reason": "率・単価・平均らしい名前の既定集計が Sum"})
-        if _SNAKE_NAME.match(key):
+        if _is_snake_name(key):
             out.append({"signal": "technical_name", "fields": [name],
                         "reason": "データベースの列名そのままの snake_case（小文字か大文字）"})
     return out
