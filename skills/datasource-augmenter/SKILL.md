@@ -28,7 +28,7 @@ Published Data Source (PDS) のメタデータを書き込む write エンジン
   - Overwrite（desc-only・calc 込みとも）は block で中止する。CreateNew は元 PDS を書き換えないため、接続の判定だけを warnings に出して止めない（draft は資格情報を embed し直さない限りリフレッシュできない）。`--rollback` は壊れた状態からの出口なので止めず、同じ判定の結果を warnings に出して続行する。資格情報を embed し直せなかった巻き戻しは `credentials_dropped: true` と exit code 2 を返すので、接続の資格情報を設定し直すよう報告する。warnings に実行中の flow が出たら、巻き戻しの報告に必ず含める。
 - **desc-only Overwrite（spec に `calcs` が無い Overwrite）は準非破壊**。スクリプトが自動で次の安全装置を適用し、すべて通過したときだけ publish する。per-PDS の人間承認は不要（承認は**バッチ単位で 1 回**、事後報告に集約）。
   - preflight（上記）
-  - XML diff ゲート: 編集差分が `<desc>`（と desc を載せるための合成 `<column>` 殻）に限られることを canonical XML 比較で publish 前に機械証明。合成した殻は、属性が元の型とその既定の role / type（date / datetime は `dimension` / `ordinal`）に一致することも確かめる。それ以外の差分が 1 つでもあれば publish せず中止。
+  - XML diff ゲート: 編集差分が `<desc>`（と desc を載せるための合成 `<column>` 殻）に限られることを canonical XML 比較で publish 前に機械証明。合成した殻は別に確かめる: datasource 直下にあり、caption が表示名を書き換えず、属性が元の型とその既定の role / type（date / datetime は `dimension` / `ordinal`）に一致すること。違えば結果の `diff_gate.synthesized_mismatch` に理由が出る。それ以外の差分が 1 つでもあれば publish せず中止。
   - LUID 検証: Overwrite は「名前 + プロジェクト」一致で LUID を保持する。別 LUID になったら失敗として扱う（`luid_preserved`）。
 - **CreateNew は calc 注入の既定**。別名 draft（例 `…__augmented`）を作り、元を壊さない。本番への反映（promote / calc 込み Overwrite）は**明示要求 + 下流影響の提示 + ユーザー承認**がそろったときのみ。
 - **grain は publish 時にしか設定できない**。Overwrite で spec に `datasource.description` が無ければ既存 grain を読んで引き継ぐ（消さない）。

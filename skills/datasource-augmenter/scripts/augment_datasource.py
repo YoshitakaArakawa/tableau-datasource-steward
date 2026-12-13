@@ -115,12 +115,18 @@ def _column_attr_pattern(field_name: str) -> str:
 
 
 # datatype（属性） / role / type は datatype から導出
+# <column> を合成してよい型。これ以外（spatial・table・未知の型）は既定の role / type を
+# 確かめていないので、合成しない
+_SYNTH_DATATYPES = ("string", "boolean", "integer", "real", "date", "datetime")
+
+
 def _column_default_role_type(datatype: str) -> tuple[str, str]:
     """datasource 直下に <column> を持たない列の、role / type の既定値。
 
     desc を載せるために <column> を合成するとき、この値で書く。既定と違う値を書くと、
     説明を足しただけのつもりで列の分類を変えてしまう。date / datetime の既定は
     ordinal（サイト全体の Metadata API の dataCategory で 20261213 実測）。
+    _SYNTH_DATATYPES の型にだけ使う。
     """
     if datatype in ("integer", "real"):
         return "measure", "quantitative"
@@ -140,33 +146,42 @@ def _role_type(datatype: str) -> tuple[str, str]:
 _SYNTH_ATTRS = {"caption", "datatype", "name", "role", "type"}
 
 
-def _metadata_local_types(txt: str) -> dict[str, str]:
-    """metadata-records の local-name（[] 付き）→ local-type。"""
-    out = {}
-    for m in re.finditer(r"<metadata-record class='column'>(.*?)</metadata-record>", txt, re.S):
-        ln = re.search(r"<local-name>(\[.*?\])</local-name>", m.group(1), re.S)
-        lt = re.search(r"<local-type>(.*?)</local-type>", m.group(1), re.S)
-        if ln:
-            out[html.unescape(ln.group(1))] = lt.group(1) if lt else "string"
-    return out
+def _metadata_columns(txt: str) -> list[dict]:
+    """metadata-records（class='column'）を出現順に読む。名前は XML escape を戻した値。
 
-
-def _lookup_metadata_record(txt: str, field: str) -> dict | None:
-    """metadata-records から field（remote-name か local-name）に一致する列メタを引く。
-
-    datasource-level <column> が無い列に説明を付けるとき、ここから内部名と型を取り
-    新規 <column> を合成する。
+    local_id は local-name から外側の [] を外したもの。列の表示名でもある
+    （datasource 直下に caption 付きの <column> が無い限り）。
     """
+    out = []
     for m in re.finditer(r"<metadata-record class='column'>(.*?)</metadata-record>", txt, re.S):
         body = m.group(1)
         rn = re.search(r"<remote-name>(.*?)</remote-name>", body, re.S)
         ln = re.search(r"<local-name>\[(.*?)\]</local-name>", body, re.S)
         lt = re.search(r"<local-type>(.*?)</local-type>", body, re.S)
-        remote = rn.group(1) if rn else None
-        local_id = ln.group(1) if ln else None
-        if field in (remote, local_id):
-            return {"local_id": local_id or field, "datatype": (lt.group(1) if lt else "string")}
+        out.append({"remote": html.unescape(rn.group(1)) if rn else None,
+                    "local_id": html.unescape(ln.group(1)) if ln else None,
+                    "datatype": lt.group(1).strip() if lt else None})
+    return out
+
+
+def _lookup_metadata_record(txt: str, field: str) -> dict | None:
+    """metadata-records から、表示名（local-name）が field に一致する列メタを引く。
+
+    datasource-level <column> が無い列に説明を付けるとき、ここから内部名と型を取り
+    新規 <column> を合成する。同じ local-name が複数あれば最初の 1 件を使う（ゲートも
+    同じ規則で照合する）。remote-name では引かない: remote-name だけが一致する列に
+    caption=field を付けると、その列の表示名を書き換えてしまう。
+    """
+    for rec in _metadata_columns(txt):
+        if rec["local_id"] is not None and rec["local_id"] == field:
+            return rec
     return None
+
+
+def _remote_only_matches(txt: str, field: str) -> list[str]:
+    """remote-name だけが field に一致する列の表示名（エラーの案内用）。"""
+    return [r["local_id"] for r in _metadata_columns(txt)
+            if r["remote"] == field and r["local_id"] not in (None, field)]
 
 
 def _insert_at_datasource_level(txt: str, block: str) -> str:
@@ -201,10 +216,18 @@ def inject_description(txt: str, field_caption: str, text: str) -> str:
         # no datasource-level <column>: synthesize from metadata-record
         meta = _lookup_metadata_record(txt, field_caption)
         if not meta:
-            raise ValueError(f"field not found (no <column> nor metadata-record): {field_caption!r}")
+            hint = _remote_only_matches(txt, field_caption)
+            raise ValueError(
+                f"field not found (no <column> nor metadata-record): {field_caption!r}"
+                + (f"。remote-name だけが一致する列がある。表示名で指定する: {hint}" if hint else ""))
+        if meta["datatype"] not in _SYNTH_DATATYPES:
+            raise ValueError(
+                f"cannot synthesize <column> for {field_caption!r}: datatype "
+                f"{meta['datatype']!r} は既定の role / type を確かめていない。"
+                "この列の説明を spec から外す")
         role, type_ = _column_default_role_type(meta["datatype"])
         col = (f"  <column caption='{_xml_escape(field_caption)}' datatype='{meta['datatype']}' "
-               f"name='[{meta['local_id']}]' role='{role}' type='{type_}'>"
+               f"name='[{_xml_escape(meta['local_id'])}]' role='{role}' type='{type_}'>"
                f"{_desc_block(text)}\n  </column>\n")
         return _insert_at_datasource_level(txt, col)
     open_tag, body, close = m.group(1), m.group(2), m.group(3)
@@ -278,10 +301,12 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     metadata-record から合成した殻）を取り除いた上で、canonical XML の一致を要求する。
     一致しなければ desc 以外への変更が混入しており、publish してはならない。
 
-    合成した殻は比較から外すので、殻そのものを別に確かめる: 属性は caption / datatype /
-    name / role / type だけで、datatype は元の metadata-record の型、role / type は
-    その型の既定値（_column_default_role_type）と一致すること。違えば、説明と一緒に列の分類を
-    書き換えることになるので通さない（synthesized_mismatch）。
+    合成した殻は比較から外すので、殻そのものを別に確かめる（違えば synthesized_mismatch）:
+    - datasource 直下にあること
+    - 属性は caption / datatype / name / role / type だけであること
+    - caption は無いか、name の表示形と同じであること（表示名を書き換えない）
+    - datatype は元の metadata-record の型で、合成してよい型であること
+    - role / type はその型の既定値（_column_default_role_type）であること
     """
     def _strip_desc(txt: str):
         root = ET.fromstring(txt)
@@ -303,7 +328,10 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
     edited_root = _strip_desc(edited_txt)
     synthesized = []
     mismatch = []
-    local_types = _metadata_local_types(orig_txt)
+    local_types: dict[str, str | None] = {}
+    for rec in _metadata_columns(orig_txt):  # 同名は最初の 1 件（_lookup_metadata_record と同じ）
+        if rec["local_id"] is not None:
+            local_types.setdefault(f"[{rec['local_id']}]", rec["datatype"])
     for parent in edited_root.iter():
         for child in list(parent):
             if (child.tag == "column" and len(child) == 0
@@ -313,10 +341,16 @@ def desc_only_diff_gate(orig_txt: str, edited_txt: str) -> dict:
                 synthesized.append(name)
                 dtype = local_types.get(name)
                 extra = sorted(set(child.attrib) - _SYNTH_ATTRS)
-                if dtype is None:
+                if name not in local_types:
                     mismatch.append(f"{name}: 元の metadata-record に無い列")
+                elif parent is not edited_root:
+                    mismatch.append(f"{name}: datasource 直下に無い")
+                elif dtype not in _SYNTH_DATATYPES:
+                    mismatch.append(f"{name}: datatype {dtype!r} は合成してよい型でない")
                 elif extra:
                     mismatch.append(f"{name}: 余分な属性 {extra}")
+                elif child.get("caption") not in (None, name[1:-1]):
+                    mismatch.append(f"{name}: caption {child.get('caption')!r} が表示名を書き換える")
                 elif (child.get("datatype"), child.get("role"), child.get("type")) != (
                         dtype, *_column_default_role_type(dtype)):
                     mismatch.append(
