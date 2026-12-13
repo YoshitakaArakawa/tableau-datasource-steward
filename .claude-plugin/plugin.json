@@ -1,6 +1,5 @@
 {
   "name": "tableau-datasource-steward",
-  "version": "0.2.0",
   "description": "Tableau の Published Data Source をセマンティックレイヤーとして整備する Skill 群。列・calc・grain の説明の棚卸し・草案・反映、重複 calc の集約と下流 workbook の付け替え、Tableau Knowledge の Business Preference の整備と点検を行う。",
   "author": {
     "name": "YoshitakaArakawa"
